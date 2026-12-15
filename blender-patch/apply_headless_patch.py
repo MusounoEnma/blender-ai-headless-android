@@ -80,6 +80,7 @@ else()
   set(WITH_VULKAN_BACKEND OFF CACHE BOOL "" FORCE)
   list(APPEND PLATFORM_LINKLIBS -llog)
   string(APPEND CMAKE_EXE_LINKER_FLAGS " -llog")
+  string(APPEND CMAKE_SHARED_LINKER_FLAGS " -llog")
   message(STATUS "Android: building WITH_HEADLESS=ON CLI binary")
 endif()""",
     )

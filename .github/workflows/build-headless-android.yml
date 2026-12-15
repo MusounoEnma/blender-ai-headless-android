@@ -55,11 +55,11 @@ jobs:
 
       - name: Restore ccache for Blender build
         if: ${{ inputs.build_blender_native }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: blender-headless-arm64-${{ runner.os }}
-          restore-keys: blender-headless-arm64-
+          key: blender-headless-arm64-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: blender-headless-arm64-${{ runner.os }}-
 
       - name: Clone simfeo/blender (android) + submodules & patch
         if: ${{ inputs.build_blender_native }}
@@ -108,9 +108,10 @@ jobs:
             -DHOST_C_COMPILER="$ANDROID_HOST_CC" -DHOST_CXX_COMPILER="$ANDROID_HOST_CXX" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_JOB_POOLS="compile=4;link=1" -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link \
-            -DCMAKE_EXE_LINKER_FLAGS="-llog" \
+            -DCMAKE_EXE_LINKER_FLAGS="-llog" -DCMAKE_SHARED_LINKER_FLAGS="-llog" \
             -DWITH_HEADLESS=ON -DWITH_GHOST_ANDROID=OFF -DWITH_GHOST_SDL=OFF -DWITH_VULKAN_BACKEND=OFF -DWITH_AUDASPACE=OFF -DWITH_OPENAL=OFF
-          ninja -C "$BUILD" -j4 blender
+          ccache -M 4G || true
+          ninja -C "$BUILD" -j4
 
           rm -rf "$STAGE"
           DESTDIR="$STAGE" cmake --install "$BUILD" --prefix /blender
@@ -119,6 +120,7 @@ jobs:
           ASSETS="${GITHUB_WORKSPACE}/android-app/app/src/main/assets"
           mkdir -p "$JNILIBS" "$ASSETS"
           cp "$BUILD/bin/blender" "$JNILIBS/libblender_cli.so"
+          find "$BUILD/lib" -maxdepth 1 -name '*.so' -exec cp -L {} "$JNILIBS/" \; 2>/dev/null || true
           cp "$ANDROID_SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNILIBS/" || true
 
           # Harvest only transitive shared libs actually needed by bin/blender and unversion SONAME/NEEDED for Android
@@ -158,6 +160,13 @@ jobs:
           done
           (cd "$STAGE/blender" && zip -qr "$ASSETS/blender_runtime.zip" . -x "blender")
           ccache -s || true
+
+      - name: Save ccache for Blender build
+        if: ${{ always() && inputs.build_blender_native }}
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ccache
+          key: blender-headless-arm64-${{ runner.os }}-${{ github.run_id }}
 
       - name: Build Android APK (Debug)
         run: |
