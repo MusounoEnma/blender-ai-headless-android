@@ -1,0 +1,286 @@
+package com.ai3d.blenderviewport.mcp
+
+import com.ai3d.blenderviewport.engine.BlenderEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+
+/**
+ * Lightweight embedded HTTP + MCP (JSON-RPC 2.0) server on 127.0.0.1:<port>.
+ * Exposed externally via Cloudflare Tunnel (`cloudflared`) with Bearer auth.
+ */
+class McpServer(
+    private val engine: BlenderEngine,
+    private val onViewportUpdated: (glbUpdated: Boolean, renderPath: String?) -> Unit
+) {
+    private var serverSocket: ServerSocket? = null
+    private var acceptJob: Job? = null
+
+    @Volatile
+    var bearerToken: String = "blender-ai-secret"
+
+    fun start(scope: CoroutineScope, port: Int, token: String) {
+        stop()
+        bearerToken = token
+        acceptJob = scope.launch(Dispatchers.IO) {
+            val ss = ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"))
+            serverSocket = ss
+            while (isActive && !ss.isClosed) {
+                try {
+                    val client = ss.accept()
+                    launch(Dispatchers.IO) { handleClient(client) }
+                } catch (_: Exception) {
+                    if (ss.isClosed) break
+                }
+            }
+        }
+    }
+
+    fun stop() {
+        acceptJob?.cancel()
+        acceptJob = null
+        try {
+            serverSocket?.close()
+        } catch (_: Exception) {
+        }
+        serverSocket = null
+    }
+
+    private suspend fun handleClient(socket: Socket) {
+        socket.use { sock ->
+            sock.soTimeout = 30000
+            val input = BufferedInputStream(sock.getInputStream())
+            val out = sock.getOutputStream()
+
+            val headerBuf = ByteArrayOutputStream()
+            var prev4 = 0
+            while (true) {
+                val b = input.read()
+                if (b == -1) return
+                headerBuf.write(b)
+                prev4 = (prev4 shl 8) or (b and 0xFF)
+                if (prev4 == 0x0D0A0D0A) break
+                if (headerBuf.size() > 32768) return
+            }
+
+            val headerLines = headerBuf.toString("UTF-8").split("\r\n")
+            val requestLine = headerLines.firstOrNull() ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase()
+            val rawPath = parts[1].substringBefore("?")
+
+            val headers = mutableMapOf<String, String>()
+            for (line in headerLines.drop(1)) {
+                val idx = line.indexOf(':')
+                if (idx > 0) {
+                    headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                }
+            }
+
+            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            val bodyBytes = ByteArray(contentLength)
+            var readTotal = 0
+            while (readTotal < contentLength) {
+                val n = input.read(bodyBytes, readTotal, contentLength - readTotal)
+                if (n <= 0) break
+                readTotal += n
+            }
+
+            if (method == "OPTIONS") {
+                writeResponse(out, 204, "text/plain", ByteArray(0))
+                return
+            }
+
+            if (rawPath == "/health" && method == "GET") {
+                val json = JSONObject()
+                    .put("status", "ok")
+                    .put("engine", "blender-headless")
+                    .put("local_binary", engine.hasLocalNativeBinary())
+                    .toString()
+                writeResponse(out, 200, "application/json", json.toByteArray())
+                return
+            }
+
+            if (rawPath == "/scene.glb" && method == "GET") {
+                serveFile(out, engine.glbFile, "model/gltf-binary")
+                return
+            }
+
+            if (rawPath == "/preview.png" && method == "GET") {
+                serveFile(out, engine.renderFile, "image/png")
+                return
+            }
+
+            if (rawPath == "/mcp" && method == "POST") {
+                if (bearerToken.isNotBlank()) {
+                    val auth = headers["authorization"] ?: ""
+                    if (auth != "Bearer $bearerToken") {
+                        writeResponse(
+                            out,
+                            401,
+                            "application/json",
+                            """{"error":"Unauthorized: valid Bearer token required"}""".toByteArray()
+                        )
+                        return
+                    }
+                }
+                val respJson = processMcpJsonRpc(String(bodyBytes, Charsets.UTF_8))
+                writeResponse(out, 200, "application/json", respJson.toByteArray())
+                return
+            }
+
+            writeResponse(out, 404, "application/json", """{"error":"Not found"}""".toByteArray())
+        }
+    }
+
+    private suspend fun processMcpJsonRpc(rawBody: String): String {
+        val req = try {
+            JSONObject(rawBody)
+        } catch (e: Exception) {
+            return rpcError(JSONObject.NULL, -32700, "Parse error: ${e.message}")
+        }
+        val id = req.opt("id") ?: JSONObject.NULL
+        val method = req.optString("method", "")
+        val params = req.optJSONObject("params") ?: JSONObject()
+
+        return when (method) {
+            "initialize" -> {
+                val res = JSONObject().apply {
+                    put("protocolVersion", "2024-11-05")
+                    put("capabilities", JSONObject().put("tools", JSONObject()))
+                    put("serverInfo", JSONObject().put("name", "blender-android-headless").put("version", "0.1.0"))
+                }
+                rpcResult(id, res)
+            }
+            "notifications/initialized" -> rpcResult(id, JSONObject())
+            "tools/list" -> rpcResult(id, JSONObject().put("tools", buildToolDefinitions()))
+            "tools/call" -> {
+                val name = params.optString("name", "")
+                val args = params.optJSONObject("arguments") ?: JSONObject()
+                val exec = when (name) {
+                    "execute_bpy_script" -> {
+                        val script = args.optString("script", "")
+                        val exportGlb = args.optBoolean("export_glb", true)
+                        engine.executeBpyScript(script, exportGlb)
+                    }
+                    "get_scene_info" -> engine.getSceneInfo()
+                    "render_preview" -> engine.renderPreview(args.optInt("samples", 16))
+                    "reset_scene" -> engine.resetScene()
+                    else -> return rpcError(id, -32601, "Unknown tool: $name")
+                }
+
+                if (exec.success && (exec.glbUpdated || exec.renderPath != null)) {
+                    onViewportUpdated(exec.glbUpdated, exec.renderPath)
+                }
+
+                val textPayload = JSONObject().apply {
+                    put("success", exec.success)
+                    put("stdout", exec.stdout.takeLast(3000))
+                    put("stderr", exec.stderr.takeLast(3000))
+                    put("scene_summary", exec.sceneSummaryJson)
+                }.toString()
+
+                val contentArr = JSONArray().put(
+                    JSONObject().put("type", "text").put("text", textPayload)
+                )
+                rpcResult(
+                    id,
+                    JSONObject()
+                        .put("content", contentArr)
+                        .put("isError", !exec.success)
+                )
+            }
+            else -> rpcError(id, -32601, "Method not found: $method")
+        }
+    }
+
+    private fun buildToolDefinitions(): JSONArray = JSONArray().apply {
+        put(toolSchema(
+            "execute_bpy_script",
+            "Execute Python (bpy) code inside headless Blender to build or modify the 3D scene and update the Android viewport.",
+            JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put("script", JSONObject().put("type", "string").put("description", "Python code using bpy/bmesh/mathutils."))
+                    .put("export_glb", JSONObject().put("type", "boolean").put("default", true))
+                )
+                .put("required", JSONArray().put("script"))
+        ))
+        put(toolSchema(
+            "get_scene_info",
+            "Inspect current objects, positions, and dimensions in the Blender scene.",
+            JSONObject().put("type", "object").put("properties", JSONObject())
+        ))
+        put(toolSchema(
+            "render_preview",
+            "Render a still PNG preview from the active camera using headless Blender.",
+            JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put("samples", JSONObject().put("type", "integer").put("default", 16))
+                )
+        ))
+        put(toolSchema(
+            "reset_scene",
+            "Clear the Blender scene back to a default empty studio with sun light and camera.",
+            JSONObject().put("type", "object").put("properties", JSONObject())
+        ))
+    }
+
+    private fun toolSchema(name: String, description: String, inputSchema: JSONObject): JSONObject =
+        JSONObject()
+            .put("name", name)
+            .put("description", description)
+            .put("inputSchema", inputSchema)
+
+    private fun rpcResult(id: Any, result: JSONObject): String =
+        JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result).toString()
+
+    private fun rpcError(id: Any, code: Int, message: String): String =
+        JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", id)
+            .put("error", JSONObject().put("code", code).put("message", message))
+            .toString()
+
+    private fun serveFile(out: java.io.OutputStream, file: File, mime: String) {
+        if (!file.exists()) {
+            writeResponse(out, 404, "application/json", """{"error":"File not generated yet"}""".toByteArray())
+            return
+        }
+        writeResponse(out, 200, mime, file.readBytes())
+    }
+
+    private fun writeResponse(out: java.io.OutputStream, status: Int, mime: String, body: ByteArray) {
+        val statusText = when (status) {
+            200 -> "OK"
+            204 -> "No Content"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            else -> "Error"
+        }
+        val headers = buildString {
+            append("HTTP/1.1 $status $statusText\r\n")
+            append("Content-Type: $mime\r\n")
+            append("Content-Length: ${body.size}\r\n")
+            append("Access-Control-Allow-Origin: *\r\n")
+            append("Access-Control-Allow-Headers: Content-Type, Authorization\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(headers.toByteArray(Charsets.UTF_8))
+        if (body.isNotEmpty()) out.write(body)
+        out.flush()
+    }
+}

@@ -1,0 +1,177 @@
+name: Build Headless Blender Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_blender_native:
+        description: "Cross-compile Headless Blender arm64-v8a (libblender_cli.so). Set false for ~3 min APK-only build."
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space for Blender submodules & build
+        if: ${{ inputs.build_blender_native }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install host build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-14 g++-14 ninja-build git-lfs patchelf openjdk-17-jdk ccache zip unzip curl
+
+      - name: Setup Android SDK & NDK r30
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -qo /tmp/cmdline.zip -d /tmp/cmdline-extract
+          mv /tmp/cmdline-extract/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          rm -rf /tmp/cmdline.zip /tmp/cmdline-extract
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+          NDK_PKG=$("$SDKM" --list --channel=3 2>/dev/null | grep -oE 'ndk;30\.[^[:space:]]+' | tail -n 1)
+          "$SDKM" --channel=3 "$NDK_PKG" "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+          NDK_VER="${NDK_PKG#ndk;}"
+          if [ "$NDK_VER" != "30.0.14904198-beta1" ]; then
+            ln -s "$ANDROID_HOME/ndk/$NDK_VER" "$ANDROID_HOME/ndk/30.0.14904198-beta1"
+          fi
+
+      - name: Setup Gradle 8.10.2 & cloudflared arm64
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          sudo mkdir -p /opt/gradle && sudo unzip -qo /tmp/gradle.zip -d /opt/gradle && rm -f /tmp/gradle.zip
+          bash blender-patch/fetch_cloudflared_android.sh
+
+      - name: Restore ccache for Blender build
+        if: ${{ inputs.build_blender_native }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: blender-headless-arm64-${{ runner.os }}
+          restore-keys: blender-headless-arm64-
+
+      - name: Clone simfeo/blender (android) + submodules & patch
+        if: ${{ inputs.build_blender_native }}
+        run: |
+          mkdir -p ../blender_build_android/lib/vulkan_headers
+          VER=1.4.341
+          curl -fsSL -o /tmp/vh.tar.gz "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v${VER}.tar.gz"
+          tar -xzf /tmp/vh.tar.gz -C /tmp
+          cp -R "/tmp/Vulkan-Headers-${VER}/include" ../blender_build_android/lib/vulkan_headers/include
+          rm -rf /tmp/vh.tar.gz "/tmp/Vulkan-Headers-${VER}"
+
+          git clone --branch android --depth 1 https://github.com/simfeo/blender.git ../blender-src
+          cd ../blender-src
+          git config lfs.url https://projects.blender.org/blender/blender.git/info/lfs
+          git config --local credential.https://projects.blender.org.helper '!f() { echo username=; echo password=; }; f'
+          git lfs install --local && git lfs pull
+          git -c submodule.lib/linux_x64.update=checkout submodule update --init --depth 1 lib/linux_x64
+          git submodule update --init --depth 1 lib/android_arm64
+
+          cp "${GITHUB_WORKSPACE}/blender-patch/cmake/android_features_headless.cmake" build_files/android/android_features_headless.cmake
+          python3 "${GITHUB_WORKSPACE}/blender-patch/apply_headless_patch.py" "$(pwd)"
+
+      - name: Cross-compile Headless Blender (arm64-v8a)
+        if: ${{ inputs.build_blender_native }}
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          cd ../blender-src
+          source build_files/android/env.sh
+          BUILD_BASE="$(cd .. && pwd)/blender_build_android"
+          HOST="$BUILD_BASE/build_host_tools_headless"
+          BUILD="$BUILD_BASE/build_android_headless"
+          STAGE="$BUILD_BASE/headless_stage"
+          FEATURES="build_files/android/android_features_headless.cmake"
+
+          cmake -S . -B "$HOST" -G Ninja -C "$FEATURES" -DWITH_CROSSCOMPILED_TOOLS=OFF \
+            -DCMAKE_C_COMPILER="$ANDROID_HOST_CC" -DCMAKE_CXX_COMPILER="$ANDROID_HOST_CXX" \
+            -DWITH_HEADLESS=ON -DWITH_X11_XINPUT=OFF -DWITH_AUDASPACE=OFF \
+            -DCMAKE_BUILD_RPATH="$(pwd)/lib/linux_x64/tbb/lib"
+          ninja -C "$HOST" -j4 makesdna makesrna datatoc msgfmt shader_tool
+
+          cmake -S . -B "$BUILD" -G Ninja -C "$FEATURES" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_TOOLCHAIN_FILE" \
+            -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
+            -DHOST_C_COMPILER="$ANDROID_HOST_CC" -DHOST_CXX_COMPILER="$ANDROID_HOST_CXX" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_JOB_POOLS="compile=4;link=1" -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link \
+            -DWITH_HEADLESS=ON -DWITH_GHOST_ANDROID=OFF -DWITH_GHOST_SDL=OFF -DWITH_VULKAN_BACKEND=OFF -DWITH_AUDASPACE=OFF -DWITH_OPENAL=OFF
+          ninja -C "$BUILD" -j4 blender
+
+          rm -rf "$STAGE"
+          DESTDIR="$STAGE" cmake --install "$BUILD" --prefix /blender
+
+          JNILIBS="${GITHUB_WORKSPACE}/android-app/app/src/main/jniLibs/arm64-v8a"
+          ASSETS="${GITHUB_WORKSPACE}/android-app/app/src/main/assets"
+          mkdir -p "$JNILIBS" "$ASSETS"
+          cp "$BUILD/bin/blender" "$JNILIBS/libblender_cli.so"
+          cp "$ANDROID_SYSROOT/usr/lib/aarch64-linux-android/libc++_shared.so" "$JNILIBS/" || true
+
+          # Harvest only transitive shared libs actually needed by bin/blender and unversion SONAME/NEEDED for Android
+          READELF="$ANDROID_LLVM_BIN/llvm-readelf"
+          unversion() { echo "${1%.so*}.so"; }
+          readelf_needed() { "$READELF" -d "$1" 2>/dev/null | sed -n 's/.*Shared library: \[\(.*\)\].*/\1/p'; }
+          SEARCHDIRS="$(find "$(pwd)/lib/android_arm64" -type d \( -name lib -o -name bin \) | tr '\n' ' ')"
+          changed=1
+          while [ "$changed" = "1" ]; do
+            changed=0
+            for so in "$JNILIBS"/*.so; do
+              for need in $(readelf_needed "$so"); do
+                case "$need" in lib*.so|lib*.so.*) ;; *) continue;; esac
+                base="$(unversion "$need")"
+                [ -f "$JNILIBS/$base" ] && continue
+                case "$base" in
+                  libc.so|libm.so|libdl.so|liblog.so|libandroid.so|libz.so|libatomic.so) continue;;
+                esac
+                for d in $SEARCHDIRS; do
+                  if [ -f "$d/$base" ]; then cp -L "$d/$base" "$JNILIBS/$base"; changed=1; break; fi
+                  cand=$(ls "$d/$base".* 2>/dev/null | head -n 1 || true)
+                  if [ -n "$cand" ]; then cp -L "$cand" "$JNILIBS/$base"; changed=1; break; fi
+                done
+              done
+            done
+          done
+
+          for so in "$JNILIBS"/*.so; do
+            [ "$(basename "$so")" = "libcloudflared.so" ] && continue
+            patchelf --set-soname "$(basename "$so")" "$so" 2>/dev/null || true
+            for need in $(readelf_needed "$so"); do
+              case "$need" in
+                *.so.*) patchelf --replace-needed "$need" "$(unversion "$need")" "$so" 2>/dev/null || true;;
+              esac
+            done
+            "$ANDROID_LLVM_BIN/llvm-strip" --strip-unneeded "$so" 2>/dev/null || true
+          done
+          (cd "$STAGE/blender" && zip -qr "$ASSETS/blender_runtime.zip" . -x "blender")
+          ccache -s || true
+
+      - name: Build Android APK (Debug)
+        run: |
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export ANDROID_HOME="$HOME/android-sdk"
+          cd android-app
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          /opt/gradle/gradle-8.10.2/bin/gradle assembleDebug --no-daemon --console=plain -Dorg.gradle.jvmargs='-Xmx3g -XX:MaxMetaspaceSize=512m'
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-ai-headless-android-apk
+          path: |
+            android-app/app/build/outputs/apk/debug/app-debug.apk
+            android-app/app/src/main/jniLibs/arm64-v8a/libblender_cli.so
+            android-app/app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+          if-no-files-found: warn

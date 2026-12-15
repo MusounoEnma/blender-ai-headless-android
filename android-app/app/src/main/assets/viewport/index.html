@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Blender AI Viewport</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 35%, #1c222d 0%, #0d1017 100%);
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #e6edf3;
+      touch-action: none;
+    }
+    #viewport {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #render-overlay {
+      position: fixed;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      background: rgba(10, 12, 18, 0.94);
+      z-index: 20;
+    }
+    #render-overlay img {
+      max-width: 96%;
+      max-height: 85%;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+    }
+    #render-close {
+      position: fixed;
+      top: 72px;
+      right: 16px;
+      background: rgba(30, 36, 48, 0.9);
+      color: #fff;
+      border: 1px solid rgba(255,255,255,0.2);
+      border-radius: 999px;
+      padding: 8px 14px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    #hud {
+      position: fixed;
+      left: 14px;
+      top: 76px;
+      background: rgba(15, 19, 26, 0.72);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      pointer-events: none;
+      z-index: 10;
+    }
+    #empty-hint {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      color: rgba(230, 237, 243, 0.35);
+      font-size: 14px;
+      text-align: center;
+      padding: 24px;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+  <div id="hud">Viewport ready · 0 meshes</div>
+  <div id="empty-hint">Send an AI prompt or connect via MCP to generate 3D geometry</div>
+
+  <div id="render-overlay">
+    <button id="render-close" onclick="window.hideRenderPreview()">Back to 3D Viewport</button>
+    <img id="render-img" alt="Blender Render Preview" />
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    const canvas = document.getElementById('viewport');
+    const hud = document.getElementById('hud');
+    const emptyHint = document.getElementById('empty-hint');
+    const renderOverlay = document.getElementById('render-overlay');
+    const renderImg = document.getElementById('render-img');
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 500);
+    camera.position.set(4.5, 3.2, 5.2);
+
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controls.target.set(0, 0.6, 0);
+
+    // Subtle Blender-like studio floor grid + 3-point lighting
+    const grid = new THREE.GridHelper(20, 20, 0x3b4859, 0x222933);
+    scene.add(grid);
+
+    const hemi = new THREE.HemisphereLight(0xdce8ff, 0x20242c, 1.1);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    keyLight.position.set(6, 10, 6);
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x88b4ff, 0.9);
+    rimLight.position.set(-6, 4, -5);
+    scene.add(rimLight);
+
+    let currentRoot = null;
+    let wireframeMode = false;
+    const loader = new GLTFLoader();
+
+    function updateHud(meshCount, extra = '') {
+      hud.textContent = `Meshes: ${meshCount}${wireframeMode ? ' · Wireframe' : ''}${extra ? ' · ' + extra : ''}`;
+      emptyHint.style.display = meshCount > 0 ? 'none' : 'flex';
+    }
+
+    function fitCameraToObject(obj) {
+      const box = new THREE.Box3().setFromObject(obj);
+      if (box.isEmpty()) return;
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(size.x, size.y, size.z, 0.5);
+      const dist = maxDim * 1.8;
+      controls.target.copy(center);
+      camera.position.set(center.x + dist * 0.75, center.y + dist * 0.55, center.z + dist * 0.85);
+      controls.update();
+    }
+
+    window.loadSceneGlb = function(url) {
+      const bustUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+      hud.textContent = 'Loading scene...';
+      loader.load(
+        bustUrl,
+        (gltf) => {
+          if (currentRoot) scene.remove(currentRoot);
+          currentRoot = gltf.scene;
+          let meshCount = 0;
+          currentRoot.traverse((child) => {
+            if (child.isMesh) {
+              meshCount++;
+              if (child.material) {
+                child.material.wireframe = wireframeMode;
+              }
+            }
+          });
+          scene.add(currentRoot);
+          fitCameraToObject(currentRoot);
+          updateHud(meshCount);
+        },
+        undefined,
+        (err) => {
+          console.error('GLB load failed:', err);
+          updateHud(0, 'Load error');
+        }
+      );
+    };
+
+    window.toggleWireframe = function() {
+      wireframeMode = !wireframeMode;
+      let meshCount = 0;
+      if (currentRoot) {
+        currentRoot.traverse((child) => {
+          if (child.isMesh) {
+            meshCount++;
+            if (child.material) child.material.wireframe = wireframeMode;
+          }
+        });
+      }
+      updateHud(meshCount);
+    };
+
+    window.resetCamera = function() {
+      if (currentRoot) {
+        fitCameraToObject(currentRoot);
+      } else {
+        camera.position.set(4.5, 3.2, 5.2);
+        controls.target.set(0, 0.6, 0);
+        controls.update();
+      }
+    };
+
+    window.showRenderPreview = function(url) {
+      renderImg.src = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+      renderOverlay.style.display = 'flex';
+    };
+
+    window.hideRenderPreview = function() {
+      renderOverlay.style.display = 'none';
+    };
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    }
+    animate();
+  </script>
+</body>
+</html>

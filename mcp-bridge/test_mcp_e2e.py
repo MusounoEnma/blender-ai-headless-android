@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""
+End-to-end automated verification of the Headless Blender MCP Server:
+1. Starts mcp_blender_server.py on an ephemeral local port
+2. Verifies /health and auth enforcement (401 without token)
+3. Calls MCP `initialize`, `tools/list`, `reset_scene`, `execute_bpy_script`, `get_scene_info`, `render_preview`
+4. Verifies `viewport.glb` and `preview.png` are generated and served via HTTP GET
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def http_req(url: str, method: str = "GET", data: dict | None = None, token: str | None = None):
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    headers = {}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.status, resp.read()
+
+
+def main() -> None:
+    port = free_port()
+    token = "test-secret-123"
+    ws = Path(__file__).resolve().parent / ".test_workspace"
+    if ws.exists():
+        shutil.rmtree(ws)
+
+    server_py = Path(__file__).resolve().parent / "mcp_blender_server.py"
+    proc = subprocess.Popen(
+        [sys.executable, str(server_py), "--port", str(port), "--token", token, "--workspace", str(ws)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    base = f"http://127.0.0.1:{port}"
+    try:
+        # Wait for server
+        for _ in range(30):
+            try:
+                status, raw = http_req(f"{base}/health")
+                if status == 200:
+                    print("[1/6] /health OK:", raw.decode())
+                    break
+            except Exception:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("Server did not start in time")
+
+        # Auth check
+        try:
+            http_req(f"{base}/mcp", method="POST", data={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            raise AssertionError("Expected 401 without Bearer token")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401, f"Expected 401, got {err.code}"
+            print("[2/6] Bearer auth enforcement OK (401 on missing token)")
+
+        # Initialize & tools/list
+        _, raw_init = http_req(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, token)
+        init_res = json.loads(raw_init)
+        assert init_res["result"]["serverInfo"]["name"] == "blender-headless-bridge"
+
+        _, raw_tools = http_req(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, token)
+        tool_names = [t["name"] for t in json.loads(raw_tools)["result"]["tools"]]
+        assert set(tool_names) == {"execute_bpy_script", "get_scene_info", "render_preview", "reset_scene"}
+        print("[3/6] MCP initialize + tools/list OK:", tool_names)
+
+        # Reset scene
+        _, raw_reset = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "reset_scene", "arguments": {}}},
+            token,
+        )
+        reset_payload = json.loads(json.loads(raw_reset)["result"]["content"][0]["text"])
+        assert reset_payload["success"] is True, reset_payload
+        print("[4/6] reset_scene OK")
+
+        # Execute bpy script to generate a stylized 3D tower + material
+        bpy_script = """
+import bpy
+bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=1.2, depth=2.5, location=(0, 0, 1.25))
+tower = bpy.context.active_object
+tower.name = "AI_Neon_Tower"
+mat = bpy.data.materials.new("NeonMat")
+mat.use_nodes = True
+bsdf = mat.node_tree.nodes.get("Principled BSDF")
+bsdf.inputs["Base Color"].default_value = (0.1, 0.7, 1.0, 1.0)
+bsdf.inputs["Metallic"].default_value = 0.8
+tower.data.materials.append(mat)
+"""
+        _, raw_exec = http_req(
+            f"{base}/mcp",
+            "POST",
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {"name": "execute_bpy_script", "arguments": {"script": bpy_script, "export_glb": True}},
+            },
+            token,
+        )
+        exec_payload = json.loads(json.loads(raw_exec)["result"]["content"][0]["text"])
+        assert exec_payload["success"] is True, exec_payload
+        names = [o["name"] for o in exec_payload["scene_summary"]["objects"]]
+        assert "AI_Neon_Tower" in names, names
+        print("[5/6] execute_bpy_script OK; objects:", names)
+
+        # Verify /scene.glb is served
+        status_glb, glb_bytes = http_req(f"{base}/scene.glb")
+        assert status_glb == 200 and glb_bytes[:4] == b"glTF", f"Invalid GLB header: {glb_bytes[:16]!r}"
+        print(f"[6/6] /scene.glb served OK ({len(glb_bytes)} bytes, valid glTF binary header)")
+
+        # Render preview check
+        _, raw_render = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "render_preview", "arguments": {"samples": 4}}},
+            token,
+        )
+        render_payload = json.loads(json.loads(raw_render)["result"]["content"][0]["text"])
+        assert render_payload["success"] is True, render_payload
+        status_png, png_bytes = http_req(f"{base}/preview.png")
+        assert status_png == 200 and png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+        print(f"[BONUS] /preview.png rendered & served OK ({len(png_bytes)} bytes, valid PNG)")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+        if ws.exists():
+            shutil.rmtree(ws, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

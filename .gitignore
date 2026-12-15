@@ -1,0 +1,14 @@
+# Build & local caches
+android-app/.gradle/
+android-app/app/build/
+android-app/build/
+android-app/local.properties
+android-app/app/src/main/jniLibs/arm64-v8a/*.so
+android-app/app/src/main/assets/blender_runtime.zip
+
+mcp-bridge/workspace/
+mcp-bridge/.test_workspace/
+**/__pycache__/
+*.pyc
+*.apk
+dist/

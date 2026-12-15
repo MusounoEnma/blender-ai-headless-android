@@ -1,0 +1,118 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -340,7 +340,7 @@
+ option(WITH_GHOST_DEBUG "Enable debugging output for the GHOST library" OFF)
+ mark_as_advanced(WITH_GHOST_DEBUG)
+ 
+-if(ANDROID)
++if(ANDROID AND NOT WITH_HEADLESS)
+   # Currently SDL is the only supported GHOST backend for Android, unconditionally enable.
+   set(WITH_GHOST_SDL ON)
+ else()
+@@ -353,7 +353,7 @@
+ # Android windowing backend (NativeActivity + Vulkan). Auto-on when the NDK
+ # toolchain sets ANDROID. See build_files/android/README.md.
+-if(ANDROID)
++if(ANDROID AND NOT WITH_HEADLESS)
+   option(WITH_GHOST_ANDROID "Enable building Blender against the Android native windowing APIs" ON)
+   mark_as_advanced(WITH_GHOST_ANDROID)
+ endif()
+@@ -1449,6 +1449,9 @@
+   endif()
+ endif()
+ set_and_warn_incompatible(WITH_HEADLESS WITH_GHOST_SDL OFF)
++if(ANDROID)
++  set_and_warn_incompatible(WITH_HEADLESS WITH_GHOST_ANDROID OFF)
++endif()
+ 
+ if(WITH_INPUT_IME)
+   set_and_warn_incompatible(WITH_HEADLESS WITH_INPUT_IME OFF)
+@@ -2635,7 +2638,7 @@
+ # -----------------------------------------------------------------------------
+ # Android Gradle Project Staging
+ 
+-if(ANDROID)
++if(ANDROID AND NOT WITH_HEADLESS)
+   include(build_files/cmake/platform/platform_android_gradle.cmake)
+ endif()
+ 
+diff --git a/build_files/cmake/platform/platform_android.cmake b/build_files/cmake/platform/platform_android.cmake
+--- a/build_files/cmake/platform/platform_android.cmake
++++ b/build_files/cmake/platform/platform_android.cmake
+@@ -172,13 +172,20 @@
+ set(HARU_ROOT_DIR ${LIBDIR}/haru)
+ set(FFTW3_ROOT_DIR ${LIBDIR}/fftw3)
+ set(openpgl_ROOT ${LIBDIR}/openpgl)
+ 
+-# Vulkan surface from the NDK sysroot.
+-set(WITH_VULKAN_BACKEND ON)
+-set(WITH_GHOST_ANDROID ON)
+-# Global so creator.cc (GHOST_android_launch) and the GHOST backend agree.
+-add_definitions(-DWITH_GHOST_ANDROID)
+-# volk must load the Android surface entrypoint (vkCreateAndroidSurfaceKHR).
+-add_definitions(-DVK_USE_PLATFORM_ANDROID_KHR)
+-
+-include(${CMAKE_CURRENT_LIST_DIR}/platform_android_adrenotools.cmake)
++if(NOT WITH_HEADLESS)
++  # Vulkan surface from the NDK sysroot.
++  set(WITH_VULKAN_BACKEND ON)
++  set(WITH_GHOST_ANDROID ON)
++  # Global so creator.cc (GHOST_android_launch) and the GHOST backend agree.
++  add_definitions(-DWITH_GHOST_ANDROID)
++  # volk must load the Android surface entrypoint (vkCreateAndroidSurfaceKHR).
++  add_definitions(-DVK_USE_PLATFORM_ANDROID_KHR)
++  include(${CMAKE_CURRENT_LIST_DIR}/platform_android_adrenotools.cmake)
++else()
++  set(WITH_GHOST_ANDROID OFF)
++  set(WITH_VULKAN_BACKEND OFF CACHE BOOL "" FORCE)
++  list(APPEND PLATFORM_LINKLIBS -llog)
++  message(STATUS "Android: building WITH_HEADLESS=ON CLI binary")
++endif()
+ 
+diff --git a/source/blender/windowmanager/intern/wm_operators.cc b/source/blender/windowmanager/intern/wm_operators.cc
+--- a/source/blender/windowmanager/intern/wm_operators.cc
++++ b/source/blender/windowmanager/intern/wm_operators.cc
+@@ -2504,11 +2504,15 @@
+ 
+ /* Implemented in GHOST_SystemAndroid.cc; the window manager cannot include GHOST's private
+  * headers. */
++#ifndef WITH_HEADLESS
+ extern "C" bool GHOST_android_open_url(const char *url);
++#endif
+ 
+ static wmOperatorStatus wm_platform_url_open_exec(bContext * /*C*/, wmOperator *op)
+ {
+   const std::string url = RNA_string_get(op->ptr, "url");
++#ifndef WITH_HEADLESS
+   const bool success = !url.empty() && GHOST_android_open_url(url.c_str());
++#else
++  const bool success = !url.empty() && false;
++#endif
+   if (!success) {
+     BKE_report(op->reports, RPT_ERROR, "Could not open the link");
+   }
+diff --git a/source/creator/CMakeLists.txt b/source/creator/CMakeLists.txt
+--- a/source/creator/CMakeLists.txt
++++ b/source/creator/CMakeLists.txt
+@@ -340,7 +340,7 @@
+     )
+   endif()
+ 
+-elseif(ANDROID)
++elseif(ANDROID AND NOT WITH_HEADLESS)
+   list(APPEND SRC
+     creator_android.cc
+   )
+diff --git a/source/creator/creator.cc b/source/creator/creator.cc
+--- a/source/creator/creator.cc
++++ b/source/creator/creator.cc
+@@ -329,7 +329,7 @@
+  * - run #WM_main() event loop,
+  *   or exit immediately when running in background-mode.
+  */
+-#ifdef __ANDROID__
++#if defined(__ANDROID__) && !defined(WITH_HEADLESS)
+ /* On Android, the creator entry point is defined in creator_android.cc, handled by SDL_main
+  * and called by the Android BlenderActivity (subclass of SDLActivity). */
+ int creator_main(int argc, const char **argv)
