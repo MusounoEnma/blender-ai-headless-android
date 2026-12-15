@@ -87,6 +87,7 @@ jobs:
         run: |
           export ANDROID_HOME="$HOME/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          unset ANDROID_NDK_ROOT ANDROID_NDK_HOME
           cd ../blender-src
           source build_files/android/env.sh
           BUILD_BASE="$(cd .. && pwd)/blender_build_android"
