@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="color-scheme" content="dark" />
   <title>Blender AI Viewport</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -10,9 +11,11 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: radial-gradient(circle at 50% 35%, #1c222d 0%, #0d1017 100%);
+      background-color: #0d1017 !important;
+      background: radial-gradient(circle at 50% 35%, #1c222d 0%, #0d1017 100%) !important;
       font-family: system-ui, -apple-system, sans-serif;
       color: #e6edf3;
+      color-scheme: dark;
       touch-action: none;
     }
     #viewport {
@@ -78,8 +81,8 @@
   <script type="importmap">
     {
       "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        "three": "./vendor/build/three.module.min.js",
+        "three/addons/": "./vendor/examples/jsm/"
       }
     }
   </script>
@@ -105,13 +108,30 @@
     const renderOverlay = document.getElementById('render-overlay');
     const renderImg = document.getElementById('render-img');
 
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance'
+      });
+    } catch (e) {
+      hud.textContent = 'WebGL error: ' + (e?.message || e);
+      throw e;
+    }
+
+    const w = Math.max(window.innerWidth, document.documentElement.clientWidth, 1);
+    const h = Math.max(window.innerHeight, document.documentElement.clientHeight, 1);
+
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 500);
+    scene.background = new THREE.Color(0x0d1017);
+    const camera = new THREE.PerspectiveCamera(50, w / h, 0.05, 500);
     camera.position.set(4.5, 3.2, 5.2);
 
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setClearColor(0x0d1017, 1.0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
 
@@ -218,11 +238,18 @@
       renderOverlay.style.display = 'none';
     };
 
-    window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
+    function syncSize() {
+      const rw = Math.max(window.innerWidth, document.documentElement.clientWidth, 1);
+      const rh = Math.max(window.innerHeight, document.documentElement.clientHeight, 1);
+      camera.aspect = rw / rh;
       camera.updateProjectionMatrix();
-      renderer.setSize(window.innerWidth, window.innerHeight);
-    });
+      renderer.setSize(rw, rh, false);
+    }
+
+    window.addEventListener('resize', syncSize);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(syncSize).observe(document.body);
+    }
 
     function animate() {
       requestAnimationFrame(animate);

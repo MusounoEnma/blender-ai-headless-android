@@ -1,6 +1,7 @@
 package com.ai3d.blenderviewport.mcp
 
 import com.ai3d.blenderviewport.engine.BlenderEngine
+import com.ai3d.blenderviewport.model.McpExecutionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,7 +22,7 @@ import java.net.Socket
  */
 class McpServer(
     private val engine: BlenderEngine,
-    private val onViewportUpdated: (glbUpdated: Boolean, renderPath: String?) -> Unit
+    private val onViewportUpdated: (McpExecutionEvent) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -168,10 +169,12 @@ class McpServer(
             "tools/call" -> {
                 val name = params.optString("name", "")
                 val args = params.optJSONObject("arguments") ?: JSONObject()
+                var executedScript: String? = null
                 val exec = when (name) {
                     "execute_bpy_script" -> {
                         val script = args.optString("script", "")
                         val exportGlb = args.optBoolean("export_glb", true)
+                        executedScript = script
                         engine.executeBpyScript(script, exportGlb)
                     }
                     "get_scene_info" -> engine.getSceneInfo()
@@ -180,9 +183,26 @@ class McpServer(
                     else -> return rpcError(id, -32601, "Unknown tool: $name")
                 }
 
-                if (exec.success && (exec.glbUpdated || exec.renderPath != null)) {
-                    onViewportUpdated(exec.glbUpdated, exec.renderPath)
-                }
+                onViewportUpdated(
+                    McpExecutionEvent(
+                        toolName = name,
+                        summary = if (exec.success) {
+                            when (name) {
+                                "execute_bpy_script" -> "MCP mengeksekusi script bpy (${exec.sceneSummaryJson.take(160)})"
+                                "render_preview" -> "MCP selesai merender preview PNG"
+                                "reset_scene" -> "MCP me-reset scene studio"
+                                else -> "MCP tool $name selesai"
+                            }
+                        } else {
+                            "MCP tool $name gagal"
+                        },
+                        script = executedScript,
+                        success = exec.success,
+                        stderr = exec.stderr,
+                        glbUpdated = exec.success && exec.glbUpdated,
+                        renderPath = if (exec.success) exec.renderPath else null
+                    )
+                )
 
                 val textPayload = JSONObject().apply {
                     put("success", exec.success)

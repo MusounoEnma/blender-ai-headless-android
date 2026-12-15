@@ -79,9 +79,9 @@ else()
   set(WITH_GHOST_ANDROID OFF)
   set(WITH_VULKAN_BACKEND OFF CACHE BOOL "" FORCE)
   list(APPEND PLATFORM_LINKLIBS -llog)
-  string(APPEND CMAKE_EXE_LINKER_FLAGS " -llog")
+  string(APPEND CMAKE_EXE_LINKER_FLAGS " -pie -llog")
   string(APPEND CMAKE_SHARED_LINKER_FLAGS " -llog")
-  message(STATUS "Android: building WITH_HEADLESS=ON CLI binary")
+  message(STATUS "Android: building WITH_HEADLESS=ON PIE CLI binary")
 endif()""",
     )
 

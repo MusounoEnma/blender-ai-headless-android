@@ -9,6 +9,7 @@ import android.os.Binder
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.ai3d.blenderviewport.engine.BlenderEngine
+import com.ai3d.blenderviewport.model.McpExecutionEvent
 import com.ai3d.blenderviewport.model.TunnelConfig
 import com.ai3d.blenderviewport.tunnel.CloudflareTunnelManager
 import kotlinx.coroutines.CoroutineScope
@@ -38,15 +39,15 @@ class McpForegroundService : Service() {
     lateinit var tunnelManager: CloudflareTunnelManager
         private set
 
-    private val _viewportEvents = MutableSharedFlow<Pair<Boolean, String?>>(extraBufferCapacity = 8)
-    val viewportEvents: SharedFlow<Pair<Boolean, String?>> = _viewportEvents
+    private val _viewportEvents = MutableSharedFlow<McpExecutionEvent>(extraBufferCapacity = 16)
+    val viewportEvents: SharedFlow<McpExecutionEvent> = _viewportEvents
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         engine = BlenderEngine(applicationContext)
-        mcpServer = McpServer(engine) { glbUpdated, renderPath ->
-            _viewportEvents.tryEmit(glbUpdated to renderPath)
+        mcpServer = McpServer(engine) { event ->
+            _viewportEvents.tryEmit(event)
         }
         tunnelManager = CloudflareTunnelManager(applicationContext)
         startForeground(NOTIFICATION_ID, buildNotification("MCP Server ready on :8765"))

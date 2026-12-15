@@ -35,3 +35,31 @@ data class TunnelStatus(
     val publicUrl: String? = null,
     val lastLog: String = "Tunnel stopped"
 )
+
+enum class ChatRole {
+    USER,
+    ASSISTANT,
+    MCP,
+    ERROR,
+    SYSTEM
+}
+
+data class ChatMessage(
+    val id: Long = System.nanoTime(),
+    val role: ChatRole,
+    val title: String,
+    val text: String,
+    val script: String? = null,
+    val glbUpdated: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class McpExecutionEvent(
+    val toolName: String,
+    val summary: String,
+    val script: String? = null,
+    val success: Boolean,
+    val stderr: String = "",
+    val glbUpdated: Boolean = false,
+    val renderPath: String? = null
+)

@@ -47,11 +47,18 @@ jobs:
             ln -s "$ANDROID_HOME/ndk/$NDK_VER" "$ANDROID_HOME/ndk/30.0.14904198-beta1"
           fi
 
-      - name: Setup Gradle 8.10.2 & cloudflared arm64
+      - name: Setup Gradle 8.10.2, cloudflared arm64 & Three.js vendor
         run: |
           curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           sudo mkdir -p /opt/gradle && sudo unzip -qo /tmp/gradle.zip -d /opt/gradle && rm -f /tmp/gradle.zip
           bash blender-patch/fetch_cloudflared_android.sh
+
+          VENDOR="android-app/app/src/main/assets/viewport/vendor"
+          mkdir -p "$VENDOR/build" "$VENDOR/examples/jsm/controls" "$VENDOR/examples/jsm/loaders" "$VENDOR/examples/jsm/utils"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js" -o "$VENDOR/build/three.module.min.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/controls/OrbitControls.js" -o "$VENDOR/examples/jsm/controls/OrbitControls.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/GLTFLoader.js" -o "$VENDOR/examples/jsm/loaders/GLTFLoader.js"
+          curl -fsSL "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/utils/BufferGeometryUtils.js" -o "$VENDOR/examples/jsm/utils/BufferGeometryUtils.js"
 
       - name: Restore ccache for Blender build
         if: ${{ inputs.build_blender_native }}
@@ -108,10 +115,16 @@ jobs:
             -DHOST_C_COMPILER="$ANDROID_HOST_CC" -DHOST_CXX_COMPILER="$ANDROID_HOST_CXX" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_JOB_POOLS="compile=4;link=1" -DCMAKE_JOB_POOL_COMPILE=compile -DCMAKE_JOB_POOL_LINK=link \
-            -DCMAKE_EXE_LINKER_FLAGS="-llog" -DCMAKE_SHARED_LINKER_FLAGS="-llog" \
+            -DCMAKE_EXE_LINKER_FLAGS="-pie -llog" -DCMAKE_SHARED_LINKER_FLAGS="-llog" \
             -DWITH_HEADLESS=ON -DWITH_GHOST_ANDROID=OFF -DWITH_GHOST_SDL=OFF -DWITH_VULKAN_BACKEND=OFF -DWITH_AUDASPACE=OFF -DWITH_OPENAL=OFF
           ccache -M 4G || true
           ninja -C "$BUILD" -j4
+
+          "$ANDROID_LLVM_BIN/llvm-readelf" -h "$BUILD/bin/blender" | grep -E "Type:|Machine:"
+          if ! "$ANDROID_LLVM_BIN/llvm-readelf" -h "$BUILD/bin/blender" | grep -qE "Type:[[:space:]]+DYN"; then
+            echo "ERROR: bin/blender must be ET_DYN (PIE) for Android linker64!"
+            exit 1
+          fi
 
           rm -rf "$STAGE"
           DESTDIR="$STAGE" cmake --install "$BUILD" --prefix /blender

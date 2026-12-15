@@ -1,6 +1,10 @@
 package com.ai3d.blenderviewport.engine
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.ai3d.blenderviewport.model.BlenderExecResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -152,30 +156,89 @@ class BlenderEngine(private val context: Context) {
             }
             args.addAll(listOf("--python-exit-code", "1", "--python", scriptFile.absolutePath))
 
+            val userCfg = File(workspaceDir, "config").apply { mkdirs() }
             val pb = ProcessBuilder(args).apply {
                 directory(workspaceDir)
                 environment()["HOME"] = workspaceDir.absolutePath
                 environment()["TMPDIR"] = context.cacheDir.absolutePath
+                environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
+                environment()["BLENDER_USER_CONFIG"] = userCfg.absolutePath
                 if (runtimeDir.exists()) {
                     environment()["BLENDER_SYSTEM_RESOURCES"] = runtimeDir.absolutePath
                 }
             }
 
-            val proc = pb.start()
-            val stdout = proc.inputStream.bufferedReader().readText()
-            val stderr = proc.errorStream.bufferedReader().readText()
-            val exitCode = proc.waitFor()
+            try {
+                val proc = pb.start()
+                val stdout = proc.inputStream.bufferedReader().readText()
+                val stderr = proc.errorStream.bufferedReader().readText()
+                val exitCode = proc.waitFor()
 
-            val summary = if (summaryFile.exists()) summaryFile.readText() else "{}"
-            BlenderExecResult(
-                success = exitCode == 0,
-                stdout = stdout,
-                stderr = stderr,
-                sceneSummaryJson = summary,
-                glbUpdated = glbFile.exists(),
-                renderPath = if (renderFile.exists()) renderFile.absolutePath else null
-            )
+                val summary = if (summaryFile.exists()) summaryFile.readText() else "{}"
+                val combinedErr = listOf(stderr.trim(), stdout.trim())
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                BlenderExecResult(
+                    success = exitCode == 0,
+                    stdout = stdout,
+                    stderr = if (exitCode == 0) stderr else combinedErr.ifBlank { "Blender exited with code $exitCode" },
+                    sceneSummaryJson = summary,
+                    glbUpdated = glbFile.exists(),
+                    renderPath = if (renderFile.exists()) renderFile.absolutePath else null
+                )
+            } catch (e: Exception) {
+                BlenderExecResult(
+                    success = false,
+                    stdout = "",
+                    stderr = "Exec error (${nativeBinary.absolutePath}): ${e.message ?: e.javaClass.simpleName}"
+                )
+            }
         }
+
+    suspend fun exportOutputsToDownloads(): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val candidates = listOf(
+                glbFile to "model/gltf-binary",
+                renderFile to "image/png",
+                blendFile to "application/octet-stream"
+            ).filter { (file, _) -> file.exists() && file.length() > 0L }
+
+            if (candidates.isEmpty()) {
+                error("Belum ada scene/render yang dihasilkan untuk diekspor.")
+            }
+
+            val savedNames = mutableListOf<String>()
+            val stamp = System.currentTimeMillis() / 1000L
+
+            for ((file, mime) in candidates) {
+                val ext = file.extension
+                val base = file.nameWithoutExtension
+                val outName = "blender_${base}_$stamp.$ext"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, outName)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/BlenderAI")
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Gagal membuat entry Downloads untuk $outName")
+                    resolver.openOutputStream(uri)?.use { out ->
+                        file.inputStream().use { inp -> inp.copyTo(out) }
+                    } ?: error("Gagal menulis ke Downloads untuk $outName")
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        "BlenderAI"
+                    ).apply { mkdirs() }
+                    file.copyTo(File(dir, outName), overwrite = true)
+                }
+                savedNames += "Downloads/BlenderAI/$outName"
+            }
+            savedNames
+        }
+    }
 
     private fun wrapScript(userScript: String, exportGlb: Boolean, renderPreview: Boolean): String {
         val escapedBlend = blendFile.absolutePath.replace("\\", "\\\\")
