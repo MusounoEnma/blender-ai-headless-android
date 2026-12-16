@@ -230,7 +230,7 @@ class MainActivity : ComponentActivity() {
                         )
                         lifecycleScope.launch {
                             isBusy = true
-                            lastStatus = "AI sedang membuat script & menjalankan Blender..."
+                            lastStatus = "AI sedang memproses..."
                             val res = aiAgent.runPrompt(prompt, byokConfig)
                             isBusy = false
                             if (res.error != null) {

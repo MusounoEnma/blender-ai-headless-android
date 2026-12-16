@@ -183,6 +183,28 @@ jobs:
           path: ~/.cache/ccache
           key: blender-headless-arm64-${{ runner.os }}-${{ github.run_id }}
 
+      - name: Reuse native Blender libs & runtime from latest green run (APK-only build)
+        if: ${{ !inputs.build_blender_native }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID=$(gh run list -R "${{ github.repository }}" -w build-headless-android.yml -s success -L 1 --json databaseId --jq '.[0].databaseId')
+          echo "Reusing native Blender libs & runtime from run $RUN_ID"
+          gh run download "$RUN_ID" -R "${{ github.repository }}" -n blender-ai-headless-android-apk -D /tmp/prev_apk
+          APK_FILE=$(find /tmp/prev_apk -name 'app-debug.apk' | head -n 1)
+          mkdir -p /tmp/apk_unzip android-app/app/src/main/jniLibs/arm64-v8a android-app/app/src/main/assets
+          unzip -qo "$APK_FILE" -d /tmp/apk_unzip
+          for so in /tmp/apk_unzip/lib/arm64-v8a/*.so; do
+            base=$(basename "$so")
+            case "$base" in
+              libandroidx.*|libcloudflared.so) continue ;;
+            esac
+            cp "$so" android-app/app/src/main/jniLibs/arm64-v8a/
+          done
+          cp /tmp/apk_unzip/assets/blender_runtime.zip android-app/app/src/main/assets/blender_runtime.zip
+          rm -rf /tmp/prev_apk /tmp/apk_unzip
+          ls -lh android-app/app/src/main/jniLibs/arm64-v8a/libblender_cli.so android-app/app/src/main/assets/blender_runtime.zip
+
       - name: Build Android APK (Debug)
         run: |
           export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64

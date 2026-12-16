@@ -18,25 +18,45 @@ data class AgentStepLog(
 )
 
 /**
- * BYOK (Bring Your Own Key) LLM agent that translates natural language prompts
- * into headless Blender `bpy` scripts and executes them against [BlenderEngine].
- * Supports Gemini, OpenAI, Anthropic, and custom OpenAI-compatible endpoints.
+ * BYOK (Bring Your Own Key) conversational + 3D design agent.
+ * Distinguishes normal conversation ("chat" mode) from explicit 3D scene edits ("design" mode)
+ * so casual greetings/questions respond naturally without triggering headless Blender.
  */
 class ByokAiAgent(private val engine: BlenderEngine) {
 
+    private val historyLock = Any()
+    private val history = mutableListOf<Pair<String, String>>() // ("user" | "assistant", text)
+
+    fun clearHistory() {
+        synchronized(historyLock) { history.clear() }
+    }
+
     private val systemPrompt = """
-        You are an expert Blender 5.x Python (`bpy`, `bmesh`, `mathutils`) 3D scene generator running inside a headless Blender engine.
-        The user only sees a 3D viewport — there are no Blender UI buttons.
-        Respond strictly with a JSON object (no markdown fences) matching:
+        You are a helpful AI 3D Assistant inside a mobile Headless Blender Viewport app.
+        The user chats with you in a right-hand panel next to a 3D viewport.
+
+        Respond strictly with a single valid JSON object (no markdown fences) matching:
         {
-          "summary": "short 1-sentence description of what you built or changed",
-          "bpy_script": "valid Python script importing bpy/bmesh/mathutils that modifies the current scene"
+          "mode": "chat",
+          "reply": "friendly natural-language response in the user's language",
+          "bpy_script": ""
         }
+        or when building/editing the 3D scene:
+        {
+          "mode": "design",
+          "reply": "short clear description in the user's language of what you built or changed",
+          "bpy_script": "valid Blender 5.x Python script using bpy/bmesh/mathutils"
+        }
+
         Rules:
-        - Never call UI/window operators (`bpy.ops.wm.window_*` or `bpy.context.area`).
-        - Keep geometry clean, well-lit, and centered near origin so it frames nicely in the viewport.
-        - Use Principled BSDF materials (`bsdf.inputs['Base Color']`, `'Metallic'`, `'Roughness'`, `'Emission Color'`, `'Emission Strength'`).
-        - If the user asks to start fresh, clear mesh/light objects before creating new ones.
+        1. CONVERSATION VS DESIGN:
+           - If the user is only greeting ("halo", "hai", "hello", "apa kabar"), chatting casually, thanking you, asking a general question, or brainstorming/discussing without requesting immediate 3D modeling or scene changes, you MUST return "mode": "chat" and "bpy_script": "".
+           - Only return "mode": "design" with a non-empty "bpy_script" when the user asks to create, modify, color, light, animate, clear, or generate 3D objects in the scene.
+        2. DESIGN SCRIPT RULES (when mode == "design"):
+           - Never call UI/window operators (`bpy.ops.wm.window_*` or `bpy.context.area`).
+           - Keep geometry clean, well-lit, and centered near origin so it frames nicely in the viewport.
+           - Use Principled BSDF materials (`bsdf.inputs['Base Color']`, `'Metallic'`, `'Roughness'`, `'Emission Color'`, `'Emission Strength'`).
+           - If the user asks to start fresh, clear mesh/light objects before creating new ones.
     """.trimIndent()
 
     suspend fun runPrompt(
@@ -48,24 +68,27 @@ class ByokAiAgent(private val engine: BlenderEngine) {
                 assistantMessage = "",
                 executedScript = null,
                 glbUpdated = false,
-                error = "API key is empty. Open BYOK Settings to enter your key."
+                error = "API key masih kosong. Tap ikon Kunci untuk memasukkan BYOK API Key."
             )
         }
 
-        val sceneInfo = engine.getSceneInfo()
+        val cachedSummary = engine.readCachedSceneSummary()
         val userPayload = """
-            Current scene summary:
-            ${sceneInfo.sceneSummaryJson.take(2500)}
+            Current 3D scene summary (for context only if designing):
+            ${cachedSummary.take(2500)}
 
-            User request:
+            User message:
             $prompt
         """.trimIndent()
 
+        val recentTurns = synchronized(historyLock) { history.toList() }
+
         val rawModelText = try {
             when (config.provider) {
-                AiProvider.GEMINI -> callGemini(config, userPayload)
-                AiProvider.ANTHROPIC -> callAnthropic(config, userPayload)
-                AiProvider.OPENAI, AiProvider.OPENAI_COMPATIBLE -> callOpenAiCompatible(config, userPayload)
+                AiProvider.GEMINI -> callGemini(config, recentTurns, userPayload)
+                AiProvider.ANTHROPIC -> callAnthropic(config, recentTurns, userPayload)
+                AiProvider.OPENAI, AiProvider.OPENAI_COMPATIBLE ->
+                    callOpenAiCompatible(config, recentTurns, userPayload)
             }
         } catch (e: Exception) {
             return@withContext AgentStepLog(
@@ -77,33 +100,78 @@ class ByokAiAgent(private val engine: BlenderEngine) {
         }
 
         val parsed = extractJson(rawModelText)
-        val summary = parsed?.optString("summary", "Executed Blender update.") ?: "Executed script."
-        val script = parsed?.optString("bpy_script", "") ?: ""
+        val mode = parsed?.optString("mode", "")?.lowercase()?.trim() ?: ""
+        val reply = parsed?.optString("reply", "")?.takeIf { it.isNotBlank() }
+            ?: parsed?.optString("summary", "")?.takeIf { it.isNotBlank() }
+            ?: rawModelText.trim().take(1000)
+        val script = parsed?.optString("bpy_script", "")?.trim() ?: ""
 
-        if (script.isBlank()) {
+        val isChatOnly = mode == "chat" || script.isBlank() || script == "# no-op"
+        if (isChatOnly) {
+            if (reply.isBlank()) {
+                return@withContext AgentStepLog(
+                    assistantMessage = "",
+                    executedScript = null,
+                    glbUpdated = false,
+                    error = "Model mengembalikan respons kosong."
+                )
+            }
+            recordTurn(prompt, reply)
             return@withContext AgentStepLog(
-                assistantMessage = rawModelText.take(400),
+                assistantMessage = reply,
                 executedScript = null,
                 glbUpdated = false,
-                error = "Model did not return a valid bpy_script JSON field."
+                error = null
             )
         }
 
         val exec = engine.executeBpyScript(script, exportGlb = true)
+        if (exec.success) {
+            recordTurn(prompt, "$reply\n[Executed 3D scene update]")
+        }
         AgentStepLog(
-            assistantMessage = summary,
+            assistantMessage = reply.ifBlank { "Scene 3D berhasil diperbarui." },
             executedScript = script,
             glbUpdated = exec.glbUpdated,
             error = if (exec.success) null else exec.stderr.ifBlank { "Blender exited with error" }
         )
     }
 
-    private fun callGemini(config: ByokConfig, userText: String): String {
+    private fun recordTurn(userMsg: String, assistantMsg: String) {
+        synchronized(historyLock) {
+            history.add("user" to userMsg)
+            history.add("assistant" to assistantMsg)
+            while (history.size > 16) {
+                history.removeAt(0)
+            }
+        }
+    }
+
+    private fun callGemini(
+        config: ByokConfig,
+        turns: List<Pair<String, String>>,
+        currentUserText: String
+    ): String {
         val base = config.baseUrl.trimEnd('/')
         val url = "$base/models/${config.model}:generateContent?key=${config.apiKey.trim()}"
+        val contents = JSONArray()
+        for ((role, text) in turns) {
+            val geminiRole = if (role == "assistant") "model" else "user"
+            contents.put(
+                JSONObject()
+                    .put("role", geminiRole)
+                    .put("parts", JSONArray().put(JSONObject().put("text", text)))
+            )
+        }
+        contents.put(
+            JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray().put(JSONObject().put("text", currentUserText)))
+        )
+
         val body = JSONObject().apply {
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
-            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))))
+            put("contents", contents)
             put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
         }
         val resp = JSONObject(postJson(url, body.toString(), emptyMap()))
@@ -115,14 +183,22 @@ class ByokAiAgent(private val engine: BlenderEngine) {
             .getString("text")
     }
 
-    private fun callOpenAiCompatible(config: ByokConfig, userText: String): String {
+    private fun callOpenAiCompatible(
+        config: ByokConfig,
+        turns: List<Pair<String, String>>,
+        currentUserText: String
+    ): String {
         val url = "${config.baseUrl.trimEnd('/')}/chat/completions"
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", systemPrompt))
+        for ((role, text) in turns) {
+            messages.put(JSONObject().put("role", role).put("content", text))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", currentUserText))
+
         val body = JSONObject().apply {
             put("model", config.model)
-            put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", systemPrompt))
-                .put(JSONObject().put("role", "user").put("content", userText))
-            )
+            put("messages", messages)
             put("response_format", JSONObject().put("type", "json_object"))
         }
         val resp = JSONObject(
@@ -134,13 +210,23 @@ class ByokAiAgent(private val engine: BlenderEngine) {
             .getString("content")
     }
 
-    private fun callAnthropic(config: ByokConfig, userText: String): String {
+    private fun callAnthropic(
+        config: ByokConfig,
+        turns: List<Pair<String, String>>,
+        currentUserText: String
+    ): String {
         val url = "${config.baseUrl.trimEnd('/')}/messages"
+        val messages = JSONArray()
+        for ((role, text) in turns) {
+            messages.put(JSONObject().put("role", role).put("content", text))
+        }
+        messages.put(JSONObject().put("role", "user").put("content", currentUserText))
+
         val body = JSONObject().apply {
             put("model", config.model)
             put("max_tokens", 4096)
             put("system", systemPrompt)
-            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userText)))
+            put("messages", messages)
         }
         val resp = JSONObject(
             postJson(

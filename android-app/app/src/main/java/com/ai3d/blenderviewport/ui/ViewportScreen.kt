@@ -559,7 +559,7 @@ private fun AiSlideRightPanel(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = "AI sedang men-generate kata, script bpy, dan memperbarui viewport...",
+                                    text = "AI sedang memproses pesan...",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color(0xFF79C0FF)
                                 )
@@ -582,7 +582,7 @@ private fun AiSlideRightPanel(
                 OutlinedTextField(
                     value = promptText,
                     onValueChange = onPromptChange,
-                    placeholder = { Text("Tulis perintah 3D ke AI...", color = Color(0xFF7D8590)) },
+                    placeholder = { Text("Chat AI atau minta desain 3D...", color = Color(0xFF7D8590)) },
                     singleLine = false,
                     maxLines = 4,
                     colors = OutlinedTextFieldDefaults.colors(

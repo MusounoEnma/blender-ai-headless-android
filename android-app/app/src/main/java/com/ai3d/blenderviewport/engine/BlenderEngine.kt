@@ -42,6 +42,12 @@ class BlenderEngine(private val context: Context) {
 
     fun hasLocalNativeBinary(): Boolean = nativeBinary.exists() && nativeBinary.canExecute()
 
+    fun readCachedSceneSummary(): String {
+        val summaryFile = File(workspaceDir, "scene_summary.json")
+        return if (summaryFile.exists()) summaryFile.readText()
+        else """{"object_count":0,"objects":[]}"""
+    }
+
     fun ensureRuntimeExtracted() {
         val versionMarker = File(runtimeDir, "5.3/python/lib/python3.13/encodings")
         val marker = File(runtimeDir, ".extracted_ok")
