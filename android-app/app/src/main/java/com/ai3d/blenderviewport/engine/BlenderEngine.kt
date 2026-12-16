@@ -286,11 +286,15 @@ class BlenderEngine(private val context: Context) {
         val escapedRender = renderFile.absolutePath.replace("\\", "\\\\")
         val escapedSummary = File(workspaceDir, "scene_summary.json").absolutePath.replace("\\", "\\\\")
 
-        return """
+        val header = """
             import bpy, json
 
             # --- AI / User Script ---
-            $userScript
+        """.trimIndent()
+
+        val body = userScript.replace("\r\n", "\n").trim()
+
+        val footer = """
             # ------------------------
 
             bpy.ops.wm.save_as_mainfile(filepath="$escapedBlend")
@@ -332,6 +336,8 @@ class BlenderEngine(private val context: Context) {
             with open("$escapedSummary", "w") as f:
                 json.dump(summary, f)
         """.trimIndent()
+
+        return "$header\n$body\n$footer\n"
     }
 
     private suspend fun callRemoteBridgeTool(toolName: String, args: JSONObject): BlenderExecResult =
