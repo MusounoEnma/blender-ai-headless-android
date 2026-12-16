@@ -94,6 +94,8 @@ jobs:
         run: |
           export ANDROID_HOME="$HOME/android-sdk"
           export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_SLOPPINESS=file_macro,time_macros
           unset ANDROID_NDK_ROOT ANDROID_NDK_HOME
           cd ../blender-src
           source build_files/android/env.sh

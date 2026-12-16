@@ -123,6 +123,14 @@ static wmOperatorStatus wm_platform_url_open_exec(bContext * /*C*/, wmOperator *
         "#if defined(__ANDROID__) && !defined(WITH_HEADLESS)\n/* On Android, the creator entry point is defined in creator_android.cc",
     )
 
+    # 5. platform_unix.cmake: never append -no-pie on Android (linker64 requires ET_DYN / PIE)
+    replace_once(
+        repo,
+        "build_files/cmake/platform/platform_unix.cmake",
+        "if(WITH_INSTALL_PORTABLE)\n  string(APPEND CMAKE_EXE_LINKER_FLAGS \" -no-pie\")\nendif()",
+        "if(WITH_INSTALL_PORTABLE AND NOT ANDROID)\n  string(APPEND CMAKE_EXE_LINKER_FLAGS \" -no-pie\")\nendif()",
+    )
+
 
 if __name__ == "__main__":
     main()
