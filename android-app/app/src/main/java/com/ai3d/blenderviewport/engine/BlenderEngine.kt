@@ -43,31 +43,46 @@ class BlenderEngine(private val context: Context) {
     fun hasLocalNativeBinary(): Boolean = nativeBinary.exists() && nativeBinary.canExecute()
 
     fun ensureRuntimeExtracted() {
+        val versionMarker = File(runtimeDir, "5.3/python/lib/python3.13/encodings")
         val marker = File(runtimeDir, ".extracted_ok")
-        if (marker.exists()) return
-        val assetList = context.assets.list("")?.toSet() ?: emptySet()
-        if ("blender_runtime.zip" !in assetList) return
+        if (!marker.exists() || !versionMarker.isDirectory) {
+            val assetList = context.assets.list("")?.toSet() ?: emptySet()
+            if ("blender_runtime.zip" !in assetList) return
 
-        context.assets.open("blender_runtime.zip").use { raw ->
-            ZipInputStream(raw).use { zis ->
-                var entry = zis.nextEntry
-                while (entry != null) {
-                    val out = File(runtimeDir, entry.name)
-                    if (!out.canonicalPath.startsWith(runtimeDir.canonicalPath)) {
-                        throw SecurityException("Invalid zip entry: ${entry.name}")
+            context.assets.open("blender_runtime.zip").use { raw ->
+                ZipInputStream(raw).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val out = File(runtimeDir, entry.name)
+                        if (!out.canonicalPath.startsWith(runtimeDir.canonicalPath)) {
+                            throw SecurityException("Invalid zip entry: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            out.mkdirs()
+                        } else {
+                            out.parentFile?.mkdirs()
+                            out.outputStream().use { zis.copyTo(it) }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
                     }
-                    if (entry.isDirectory) {
-                        out.mkdirs()
-                    } else {
-                        out.parentFile?.mkdirs()
-                        out.outputStream().use { zis.copyTo(it) }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
                 }
             }
+            marker.writeText("ok")
         }
-        marker.writeText("ok")
+
+        val pyBinDir = resolveRuntimeVersionDir()?.let { File(it, "python/bin") }
+        pyBinDir?.listFiles()?.forEach { f ->
+            if (f.isFile) f.setExecutable(true)
+        }
+    }
+
+    private fun resolveRuntimeVersionDir(): File? {
+        val v53 = File(runtimeDir, "5.3")
+        if (File(v53, "python").isDirectory) return v53
+        return runtimeDir.listFiles()?.firstOrNull {
+            it.isDirectory && File(it, "python").isDirectory
+        }
     }
 
     suspend fun executeBpyScript(script: String, exportGlb: Boolean = true): BlenderExecResult =
@@ -157,14 +172,15 @@ class BlenderEngine(private val context: Context) {
             args.addAll(listOf("--python-exit-code", "1", "--python", scriptFile.absolutePath))
 
             val userCfg = File(workspaceDir, "config").apply { mkdirs() }
+            val versionDir = resolveRuntimeVersionDir() ?: runtimeDir
             val pb = ProcessBuilder(args).apply {
                 directory(workspaceDir)
                 environment()["HOME"] = workspaceDir.absolutePath
                 environment()["TMPDIR"] = context.cacheDir.absolutePath
                 environment()["LD_LIBRARY_PATH"] = context.applicationInfo.nativeLibraryDir
                 environment()["BLENDER_USER_CONFIG"] = userCfg.absolutePath
-                if (runtimeDir.exists()) {
-                    environment()["BLENDER_SYSTEM_RESOURCES"] = runtimeDir.absolutePath
+                if (versionDir.exists()) {
+                    environment()["BLENDER_SYSTEM_RESOURCES"] = versionDir.absolutePath
                 }
             }
 
