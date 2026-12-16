@@ -21,6 +21,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -48,6 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import com.ai3d.blenderviewport.model.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import org.json.JSONTokener
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,8 +71,11 @@ fun ViewportScreen(
     viewportTrigger: Int,
     renderTrigger: Int,
     isChatOpen: Boolean,
+    visualCheckEnabled: Boolean,
     chatMessages: List<ChatMessage>,
     onSetChatOpen: (Boolean) -> Unit,
+    onToggleVisualCheck: () -> Unit,
+    onRegisterCapturer: ((suspend (String) -> ByteArray?)?) -> Unit,
     onRequestPermissions: () -> Unit,
     onUpdateByok: (ByokConfig) -> Unit,
     onUpdateRemoteBridge: (url: String, token: String) -> Unit,
@@ -98,6 +107,38 @@ fun ViewportScreen(
             val url = "http://127.0.0.1:${tunnelConfig.mcpPort}/preview.png"
             webViewRef?.evaluateJavascript("window.showRenderPreview('$url');", null)
         }
+    }
+
+    DisposableEffect(webViewRef) {
+        val wv = webViewRef
+        if (wv == null) {
+            onRegisterCapturer(null)
+        } else {
+            onRegisterCapturer { angle ->
+                withContext(Dispatchers.Main) {
+                    repeat(25) {
+                        val loadingDef = CompletableDeferred<Boolean>()
+                        wv.evaluateJavascript("Boolean(window.isViewportLoading && window.isViewportLoading());") { res ->
+                            loadingDef.complete(res == "true")
+                        }
+                        if (!loadingDef.await()) return@repeat
+                        delay(100)
+                    }
+                    val safeAngle = angle.replace("'", "")
+                    val def = CompletableDeferred<String?>()
+                    wv.evaluateJavascript("window.captureViewportPng('$safeAngle');") { res ->
+                        def.complete(res)
+                    }
+                    val raw = def.await() ?: return@withContext null
+                    val unquoted = if (raw.startsWith("\"") && raw.endsWith("\"") && raw.length >= 2) {
+                        runCatching { JSONTokener(raw).nextValue()?.toString() ?: "" }.getOrDefault("")
+                    } else raw
+                    val b64 = unquoted.substringAfter("base64,", "")
+                    if (b64.isBlank()) null else android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                }
+            }
+        }
+        onDispose { onRegisterCapturer(null) }
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0D1017))) {
@@ -345,11 +386,13 @@ fun ViewportScreen(
                 remoteBridgeUrl = remoteBridgeUrl,
                 tunnelStatus = tunnelStatus,
                 isBusy = isBusy,
+                visualCheckEnabled = visualCheckEnabled,
                 promptText = promptText,
                 chatMessages = chatMessages,
                 onPromptChange = { promptText = it },
                 onClose = { onSetChatOpen(false) },
                 onOpenByokSettings = { showByokSheet = true },
+                onToggleVisualCheck = onToggleVisualCheck,
                 onRenderPreview = onRenderPreview,
                 onResetScene = onResetScene,
                 onExportDownloads = onExportDownloads,
@@ -416,11 +459,13 @@ private fun AiSlideRightPanel(
     remoteBridgeUrl: String,
     tunnelStatus: TunnelStatus,
     isBusy: Boolean,
+    visualCheckEnabled: Boolean,
     promptText: String,
     chatMessages: List<ChatMessage>,
     onPromptChange: (String) -> Unit,
     onClose: () -> Unit,
     onOpenByokSettings: () -> Unit,
+    onToggleVisualCheck: () -> Unit,
     onRenderPreview: () -> Unit,
     onResetScene: () -> Unit,
     onExportDownloads: () -> Unit,
@@ -508,9 +553,16 @@ private fun AiSlideRightPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FilterChip(
+                    selected = visualCheckEnabled,
+                    onClick = onToggleVisualCheck,
+                    label = { Text("Visual Check", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                )
                 AssistChip(
                     onClick = onRenderPreview,
                     enabled = !isBusy,

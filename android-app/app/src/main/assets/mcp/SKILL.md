@@ -6,7 +6,8 @@ You are controlling a **Headless Blender 5.3 (`-b`)** 3D engine connected to a l
 - `POST /mcp` (JSON-RPC 2.0, requires `Authorization: Bearer <token>` if configured)
 - `GET /health` -> engine status & capabilities
 - `GET /scene.glb` -> latest exported glTF 2.0 binary shown in the live 3D viewport
-- `GET /preview.png` -> latest rendered preview image (when supported)
+- `GET /viewport.png` -> live Three.js WebGL screenshot PNG (supports `?angle=front|three_quarter|side|top|current`)
+- `GET /preview.png` -> latest rendered preview image (when Cycles/Workbench render is supported)
 
 ## 2. MCP Tools, Resources & Prompts
 1. `get_blender_skill` (or MCP resource `blender://skill/SKILL.md`)
@@ -15,9 +16,11 @@ You are controlling a **Headless Blender 5.3 (`-b`)** 3D engine connected to a l
    - Inspect current objects (`name`, `type`, `location`, `dimensions`) without mutating geometry. Always inspect before incremental edits so existing objects aren't overwritten unexpectedly.
 3. `execute_bpy_script(script, export_glb=true)`
    - Executes Python (`bpy`, `bmesh`, `mathutils`) against persistent `scene.blend`, saves `scene.blend`, and exports `viewport.glb` (glTF binary) to update the live viewport immediately.
-4. `reset_scene`
+4. `capture_viewport_screenshot(angle="three_quarter")`
+   - Captures a PNG screenshot directly from the phone's live Three.js WebGL viewport (`angle`: `"front"`, `"three_quarter"`, `"side"`, `"top"`, or `"current"`) and returns an MCP image block so you can visually inspect geometry, clipping, proportions, and lighting right after generating!
+5. `reset_scene`
    - Clears the scene back to an empty studio with a `SUN` light and active `Camera`, then exports `viewport.glb`.
-5. `render_preview(samples=16)`
+6. `render_preview(samples=16)`
    - Renders a `768x512` `preview.png`.
    - **Android Headless Note:** On the on-device ARM64 binary compiled with `WITH_CYCLES=OFF` and `WITH_OPENGL_BACKEND=OFF`, prefer `execute_bpy_script(..., export_glb=True)` for real-time 3D viewport output; `render_preview` is primarily supported when connected to a Cycles/desktop `mcp-bridge`.
 
@@ -62,5 +65,4 @@ Instead of sculpting complex organic anatomy (anime faces, characters, foliage, 
   - **Tripo3D API**, **Meshy API**, or **fal.ai / Replicate (`Hunyuan3D-2`, `TRELLIS`)** generate textured organic `.glb` meshes in the cloud, which Headless Blender on Android can immediately import (`import_scene.gltf`), edit, light, and compose into a complete scene.
 
 ### Planned Future Capabilities (Roadmap)
-- `capture_viewport_screenshot` / `GET /viewport.png` (`preserveDrawingBuffer: true` on Three.js WebGL canvas) so AI agents can visually inspect their own 3D output and self-correct geometry/clipping.
 - Bundled offline `.blend` anime/humanoid base templates inside `assets/` with Shape Keys.

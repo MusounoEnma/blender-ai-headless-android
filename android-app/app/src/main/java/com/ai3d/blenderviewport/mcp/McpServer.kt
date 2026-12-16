@@ -1,5 +1,6 @@
 package com.ai3d.blenderviewport.mcp
 
+import android.util.Base64
 import com.ai3d.blenderviewport.engine.BlenderEngine
 import com.ai3d.blenderviewport.model.McpExecutionEvent
 import kotlinx.coroutines.CoroutineScope
@@ -173,6 +174,22 @@ class McpServer(
                 return
             }
 
+            if (rawPath == "/viewport.png" && method == "GET") {
+                val query = parts[1].substringAfter("?", "")
+                val angle = query.split("&")
+                    .firstOrNull { it.startsWith("angle=") }
+                    ?.substringAfter("angle=")
+                    ?.takeIf { it in setOf("front", "three_quarter", "side", "top", "current") }
+                    ?: "current"
+                val fresh = engine.captureViewportScreenshot(angle)
+                if (fresh != null) {
+                    writeResponse(out, 200, "image/png", fresh)
+                } else {
+                    serveFile(out, engine.viewportPngFile, "image/png")
+                }
+                return
+            }
+
             if (rawPath == "/mcp" && method == "POST") {
                 if (bearerToken.isNotBlank()) {
                     val auth = headers["authorization"] ?: ""
@@ -295,6 +312,63 @@ class McpServer(
                     )
                 }
 
+                if (name == "capture_viewport_screenshot") {
+                    val angle = args.optString("angle", "three_quarter")
+                        .takeIf { it in setOf("front", "three_quarter", "side", "top", "current") }
+                        ?: "three_quarter"
+                    val pngBytes = engine.captureViewportScreenshot(angle)
+                    if (pngBytes == null || pngBytes.isEmpty()) {
+                        val errArr = JSONArray().put(
+                            JSONObject().put(
+                                "type",
+                                "text"
+                            ).put(
+                                "text",
+                                JSONObject()
+                                    .put("success", false)
+                                    .put("error", "Viewport WebView not active on foreground screen. Bring the app to foreground and retry.")
+                                    .toString()
+                            )
+                        )
+                        return rpcResult(
+                            id,
+                            JSONObject().put("content", errArr).put("isError", true)
+                        )
+                    }
+                    onViewportUpdated(
+                        McpExecutionEvent(
+                            toolName = name,
+                            summary = "MCP mengambil screenshot viewport ($angle, ${pngBytes.size / 1024} KB)",
+                            success = true
+                        )
+                    )
+                    val b64 = Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+                    val contentArr = JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("type", "image")
+                                .put("data", b64)
+                                .put("mimeType", "image/png")
+                        )
+                        .put(
+                            JSONObject()
+                                .put("type", "text")
+                                .put(
+                                    "text",
+                                    JSONObject()
+                                        .put("success", true)
+                                        .put("angle", angle)
+                                        .put("bytes", pngBytes.size)
+                                        .put("url", "/viewport.png")
+                                        .toString()
+                                )
+                        )
+                    return rpcResult(
+                        id,
+                        JSONObject().put("content", contentArr).put("isError", false)
+                    )
+                }
+
                 var executedScript: String? = null
                 val exec = when (name) {
                     "execute_bpy_script" -> {
@@ -356,6 +430,22 @@ class McpServer(
             "get_blender_skill",
             "Read SKILL.md manual for Headless Blender 5.3 operations, Blender 5.x API rules, Principled BSDF sockets, and viewport workflow.",
             JSONObject().put("type", "object").put("properties", JSONObject())
+        ))
+        put(toolSchema(
+            "capture_viewport_screenshot",
+            "Capture a PNG screenshot of the live Three.js 3D viewport on the phone screen for visual inspection (geometry, proportions, clipping, lighting).",
+            JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put(
+                        "angle",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("enum", JSONArray().put("three_quarter").put("front").put("side").put("top").put("current"))
+                            .put("default", "three_quarter")
+                            .put("description", "Camera angle to frame the 3D scene before capturing.")
+                    )
+                )
         ))
         put(toolSchema(
             "execute_bpy_script",

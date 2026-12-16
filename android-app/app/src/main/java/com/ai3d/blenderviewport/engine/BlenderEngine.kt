@@ -30,12 +30,25 @@ class BlenderEngine(private val context: Context) {
     val blendFile: File = File(workspaceDir, "scene.blend")
     val glbFile: File = File(workspaceDir, "viewport.glb")
     val renderFile: File = File(workspaceDir, "preview.png")
+    val viewportPngFile: File = File(workspaceDir, "viewport_screenshot.png")
 
     @Volatile
     var remoteBridgeUrl: String = ""
 
     @Volatile
     var remoteBridgeToken: String = ""
+
+    @Volatile
+    var viewportCapturer: (suspend (angle: String) -> ByteArray?)? = null
+
+    suspend fun captureViewportScreenshot(angle: String = "three_quarter"): ByteArray? =
+        withContext(Dispatchers.IO) {
+            val bytes = viewportCapturer?.invoke(angle)
+            if (bytes != null && bytes.isNotEmpty()) {
+                runCatching { viewportPngFile.writeBytes(bytes) }
+                bytes
+            } else null
+        }
 
     private val nativeBinary: File
         get() = File(context.applicationInfo.nativeLibraryDir, "libblender_cli.so")
@@ -240,6 +253,7 @@ class BlenderEngine(private val context: Context) {
             val candidates = listOf(
                 glbFile to "model/gltf-binary",
                 renderFile to "image/png",
+                viewportPngFile to "image/png",
                 blendFile to "application/octet-stream"
             ).filter { (file, _) -> file.exists() && file.length() > 0L }
 

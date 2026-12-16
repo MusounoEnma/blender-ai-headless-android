@@ -114,6 +114,7 @@
         canvas,
         antialias: true,
         alpha: false,
+        preserveDrawingBuffer: true,
         powerPreference: 'high-performance'
       });
     } catch (e) {
@@ -133,30 +134,31 @@
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.1;
+    renderer.toneMappingExposure = 0.90;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.07;
     controls.target.set(0, 0.6, 0);
 
-    // Subtle Blender-like studio floor grid + 3-point lighting
+    // Balanced studio floor grid + soft 3-point lighting (prevents white blowout)
     const grid = new THREE.GridHelper(20, 20, 0x3b4859, 0x222933);
     scene.add(grid);
 
-    const hemi = new THREE.HemisphereLight(0xdce8ff, 0x20242c, 1.1);
+    const hemi = new THREE.HemisphereLight(0xdce8ff, 0x20242c, 0.60);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
-    keyLight.position.set(6, 10, 6);
+    const keyLight = new THREE.DirectionalLight(0xfff8f0, 0.95);
+    keyLight.position.set(5, 8, 6);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x88b4ff, 0.9);
+    const rimLight = new THREE.DirectionalLight(0x7aa8ff, 0.45);
     rimLight.position.set(-6, 4, -5);
     scene.add(rimLight);
 
     let currentRoot = null;
     let wireframeMode = false;
+    let isLoadingGlb = false;
     const loader = new GLTFLoader();
 
     function updateHud(meshCount, extra = '') {
@@ -179,30 +181,87 @@
     window.loadSceneGlb = function(url) {
       const bustUrl = url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
       hud.textContent = 'Loading scene...';
+      isLoadingGlb = true;
       loader.load(
         bustUrl,
         (gltf) => {
           if (currentRoot) scene.remove(currentRoot);
           currentRoot = gltf.scene;
           let meshCount = 0;
+          let gltfLightCount = 0;
           currentRoot.traverse((child) => {
             if (child.isMesh) {
               meshCount++;
               if (child.material) {
                 child.material.wireframe = wireframeMode;
               }
+            } else if (child.isLight) {
+              gltfLightCount++;
+              if (child.isDirectionalLight) {
+                child.intensity = Math.min(child.intensity, 0.85);
+              } else if (child.isPointLight || child.isSpotLight) {
+                child.intensity = Math.min(child.intensity, 25.0);
+              }
             }
           });
+          // Soften built-in fill when glTF brings its own lights
+          hemi.intensity = gltfLightCount > 0 ? 0.45 : 0.60;
+          keyLight.intensity = gltfLightCount > 0 ? 0.65 : 0.95;
+
           scene.add(currentRoot);
           fitCameraToObject(currentRoot);
+          isLoadingGlb = false;
           updateHud(meshCount);
         },
         undefined,
         (err) => {
+          isLoadingGlb = false;
           console.error('GLB load failed:', err);
           updateHud(0, 'Load error');
         }
       );
+    };
+
+    window.isViewportLoading = function() {
+      return isLoadingGlb;
+    };
+
+    window.captureViewportPng = function(angle) {
+      const prevPos = camera.position.clone();
+      const prevTarget = controls.target.clone();
+      try {
+        if (currentRoot && angle && angle !== 'current') {
+          const box = new THREE.Box3().setFromObject(currentRoot);
+          if (!box.isEmpty()) {
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z, 0.5);
+            const dist = maxDim * 1.75;
+            controls.target.copy(center);
+            if (angle === 'front') {
+              camera.position.set(center.x, center.y + dist * 0.08, center.z + dist);
+            } else if (angle === 'side') {
+              camera.position.set(center.x + dist, center.y + dist * 0.12, center.z);
+            } else if (angle === 'top') {
+              camera.position.set(center.x, center.y + dist * 1.15, center.z + 0.01);
+            } else {
+              // three_quarter default
+              camera.position.set(center.x + dist * 0.68, center.y + dist * 0.45, center.z + dist * 0.85);
+            }
+            camera.lookAt(center);
+            camera.updateMatrixWorld();
+          }
+        }
+        renderer.render(scene, camera);
+        return canvas.toDataURL('image/png');
+      } finally {
+        if (angle && angle !== 'current') {
+          camera.position.copy(prevPos);
+          controls.target.copy(prevTarget);
+          controls.update();
+          renderer.render(scene, camera);
+        }
+      }
     };
 
     window.toggleWireframe = function() {

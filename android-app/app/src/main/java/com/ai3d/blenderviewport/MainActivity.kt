@@ -136,6 +136,15 @@ class MainActivity : ComponentActivity() {
             var viewportTrigger by remember { mutableIntStateOf(0) }
             var renderTrigger by remember { mutableIntStateOf(0) }
             var isChatOpen by remember { mutableStateOf(false) }
+            var visualCheckEnabled by remember {
+                mutableStateOf(prefs.getBoolean("visual_check", true))
+            }
+            var capturerRef by remember {
+                mutableStateOf<(suspend (String) -> ByteArray?)?>(null)
+            }
+            LaunchedEffect(activeEngine, capturerRef) {
+                activeEngine.viewportCapturer = capturerRef
+            }
             val chatMessages = remember {
                 mutableStateListOf(
                     ChatMessage(
@@ -182,8 +191,17 @@ class MainActivity : ComponentActivity() {
                     viewportTrigger = viewportTrigger,
                     renderTrigger = renderTrigger,
                     isChatOpen = isChatOpen,
+                    visualCheckEnabled = visualCheckEnabled,
                     chatMessages = chatMessages,
                     onSetChatOpen = { isChatOpen = it },
+                    onToggleVisualCheck = {
+                        visualCheckEnabled = !visualCheckEnabled
+                        prefs.edit().putBoolean("visual_check", visualCheckEnabled).apply()
+                    },
+                    onRegisterCapturer = { cap ->
+                        capturerRef = cap
+                        activeEngine.viewportCapturer = cap
+                    },
                     onRequestPermissions = { requestAppPermissions() },
                     onUpdateByok = { cfg ->
                         byokConfig = cfg
@@ -231,7 +249,12 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch {
                             isBusy = true
                             lastStatus = "AI sedang memproses..."
-                            val res = aiAgent.runPrompt(prompt, byokConfig)
+                            val res = aiAgent.runPrompt(
+                                prompt = prompt,
+                                config = byokConfig,
+                                visualCheckEnabled = visualCheckEnabled,
+                                onGlbReadyForScreenshot = { viewportTrigger++ }
+                            )
                             isBusy = false
                             if (res.error != null) {
                                 lastStatus = "Gagal menjalankan Blender. Buka panel AI untuk detail."
