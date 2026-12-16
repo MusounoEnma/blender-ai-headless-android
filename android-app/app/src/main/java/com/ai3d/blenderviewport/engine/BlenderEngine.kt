@@ -48,6 +48,24 @@ class BlenderEngine(private val context: Context) {
         else """{"object_count":0,"objects":[]}"""
     }
 
+    @Volatile
+    private var cachedSkillMd: String? = null
+
+    fun readSkillMarkdown(): String {
+        cachedSkillMd?.let { return it }
+        val loaded = runCatching {
+            context.assets.open("mcp/SKILL.md").bufferedReader().use { it.readText() }
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: """
+            # Headless Blender 5.3 AI Viewport — Skill Manual
+            - Environment: Headless Blender 5.3 (-b) exporting viewport.glb to a Three.js WebGL viewport.
+            - Tools: get_blender_skill, get_scene_info, execute_bpy_script(script, export_glb=true), reset_scene, render_preview.
+            - Rules: Never call UI/window operators. Use Principled BSDF (Base Color, Metallic, Roughness, Emission Color, Emission Strength). Center geometry near origin with lighting.
+            """.trimIndent()
+        cachedSkillMd = loaded
+        return loaded
+    }
+
     fun ensureRuntimeExtracted() {
         val versionMarker = File(runtimeDir, "5.3/python/lib/python3.13/encodings")
         val marker = File(runtimeDir, ".extracted_ok")

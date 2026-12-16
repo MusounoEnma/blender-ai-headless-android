@@ -31,7 +31,7 @@ class ByokAiAgent(private val engine: BlenderEngine) {
         synchronized(historyLock) { history.clear() }
     }
 
-    private val systemPrompt = """
+    private fun buildSystemPrompt(): String = """
         You are a helpful AI 3D Assistant inside a mobile Headless Blender Viewport app.
         The user chats with you in a right-hand panel next to a 3D viewport.
 
@@ -52,11 +52,8 @@ class ByokAiAgent(private val engine: BlenderEngine) {
         1. CONVERSATION VS DESIGN:
            - If the user is only greeting ("halo", "hai", "hello", "apa kabar"), chatting casually, thanking you, asking a general question, or brainstorming/discussing without requesting immediate 3D modeling or scene changes, you MUST return "mode": "chat" and "bpy_script": "".
            - Only return "mode": "design" with a non-empty "bpy_script" when the user asks to create, modify, color, light, animate, clear, or generate 3D objects in the scene.
-        2. DESIGN SCRIPT RULES (when mode == "design"):
-           - Never call UI/window operators (`bpy.ops.wm.window_*` or `bpy.context.area`).
-           - Keep geometry clean, well-lit, and centered near origin so it frames nicely in the viewport.
-           - Use Principled BSDF materials (`bsdf.inputs['Base Color']`, `'Metallic'`, `'Roughness'`, `'Emission Color'`, `'Emission Strength'`).
-           - If the user asks to start fresh, clear mesh/light objects before creating new ones.
+        2. FOLLOW THIS OFFICIAL SKILL MANUAL FOR ALL BLENDER OPERATIONS:
+        ${engine.readSkillMarkdown()}
     """.trimIndent()
 
     suspend fun runPrompt(
@@ -170,7 +167,7 @@ class ByokAiAgent(private val engine: BlenderEngine) {
         )
 
         val body = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
+            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", buildSystemPrompt()))))
             put("contents", contents)
             put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
         }
@@ -190,7 +187,7 @@ class ByokAiAgent(private val engine: BlenderEngine) {
     ): String {
         val url = "${config.baseUrl.trimEnd('/')}/chat/completions"
         val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", systemPrompt))
+            .put(JSONObject().put("role", "system").put("content", buildSystemPrompt()))
         for ((role, text) in turns) {
             messages.put(JSONObject().put("role", role).put("content", text))
         }
@@ -225,7 +222,7 @@ class ByokAiAgent(private val engine: BlenderEngine) {
         val body = JSONObject().apply {
             put("model", config.model)
             put("max_tokens", 4096)
-            put("system", systemPrompt)
+            put("system", buildSystemPrompt())
             put("messages", messages)
         }
         val resp = JSONObject(

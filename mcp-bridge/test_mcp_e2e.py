@@ -79,11 +79,39 @@ def main() -> None:
         _, raw_init = http_req(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, token)
         init_res = json.loads(raw_init)
         assert init_res["result"]["serverInfo"]["name"] == "blender-headless-bridge"
+        assert "SKILL.md" in init_res["result"].get("instructions", "")
 
         _, raw_tools = http_req(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, token)
         tool_names = [t["name"] for t in json.loads(raw_tools)["result"]["tools"]]
-        assert set(tool_names) == {"execute_bpy_script", "get_scene_info", "render_preview", "reset_scene"}
-        print("[3/6] MCP initialize + tools/list OK:", tool_names)
+        assert set(tool_names) == {
+            "get_blender_skill",
+            "execute_bpy_script",
+            "get_scene_info",
+            "render_preview",
+            "reset_scene",
+        }
+        _, raw_skill = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": {"name": "get_blender_skill", "arguments": {}}},
+            token,
+        )
+        assert "Principled BSDF" in json.loads(raw_skill)["result"]["content"][0]["text"]
+        _, raw_res = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 22, "method": "resources/read", "params": {"uri": "blender://skill/SKILL.md"}},
+            token,
+        )
+        assert "Headless Blender" in json.loads(raw_res)["result"]["contents"][0]["text"]
+        _, raw_prompt = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 23, "method": "prompts/get", "params": {"name": "headless_blender_skill"}},
+            token,
+        )
+        assert "Principled BSDF" in json.loads(raw_prompt)["result"]["messages"][0]["content"]["text"]
+        print("[3/6] MCP initialize + tools/list + SKILL.md (tool/resource/prompt) OK:", tool_names)
 
         # Reset scene
         _, raw_reset = http_req(

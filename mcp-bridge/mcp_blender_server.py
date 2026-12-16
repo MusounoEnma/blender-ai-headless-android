@@ -174,7 +174,25 @@ bpy.context.scene.camera = cam
         return self._run(self._wrap_script(script, export_glb=True, render_preview=False))
 
 
+SKILL_PATH = Path(__file__).resolve().parent / "SKILL.md"
+
+
+def load_skill_markdown() -> str:
+    if SKILL_PATH.exists():
+        return SKILL_PATH.read_text(encoding="utf-8")
+    return (
+        "# Headless Blender 5.3 AI Viewport — Skill Manual\n"
+        "Use `execute_bpy_script(script, export_glb=True)` with Principled BSDF materials "
+        "and zero GUI operators.\n"
+    )
+
+
 TOOL_DEFINITIONS = [
+    {
+        "name": "get_blender_skill",
+        "description": "Read SKILL.md manual for Headless Blender 5.3 operations, Blender 5.x API rules, Principled BSDF sockets, and viewport workflow.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "execute_bpy_script",
         "description": "Execute Python (bpy) code inside headless Blender to build or modify the 3D scene and export viewport.glb.",
@@ -282,17 +300,94 @@ def make_handler(runner: HeadlessBlenderRunner, bearer_token: str, viewport_html
                     "id": rpc_id,
                     "result": {
                         "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
+                        "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
                         "serverInfo": {"name": "blender-headless-bridge", "version": "0.1.0"},
+                        "instructions": (
+                            "Headless Blender 5.3 AI Viewport MCP Server. Call `get_blender_skill` or read "
+                            "`blender://skill/SKILL.md` first for Blender 5.x bpy rules, Principled BSDF "
+                            "input names, and glTF viewport framing."
+                        ),
                     },
                 }
             elif method == "notifications/initialized":
                 resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {}}
             elif method == "tools/list":
                 resp = {"jsonrpc": "2.0", "id": rpc_id, "result": {"tools": TOOL_DEFINITIONS}}
+            elif method == "resources/list":
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {
+                        "resources": [
+                            {
+                                "uri": "blender://skill/SKILL.md",
+                                "name": "Headless Blender AI Skill Manual",
+                                "description": "Operations manual, MCP tools, and Blender 5.x headless scripting rules.",
+                                "mimeType": "text/markdown",
+                            }
+                        ]
+                    },
+                }
+            elif method == "resources/read":
+                uri = params.get("uri", "")
+                if uri != "blender://skill/SKILL.md":
+                    resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32602, "message": f"Unknown URI: {uri}"}}
+                else:
+                    resp = {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "contents": [
+                                {"uri": uri, "mimeType": "text/markdown", "text": load_skill_markdown()}
+                            ]
+                        },
+                    }
+            elif method == "prompts/list":
+                resp = {
+                    "jsonrpc": "2.0",
+                    "id": rpc_id,
+                    "result": {
+                        "prompts": [
+                            {
+                                "name": "headless_blender_skill",
+                                "description": "Load full Headless Blender 5.3 AI Viewport SKILL.md instructions.",
+                                "arguments": [],
+                            }
+                        ]
+                    },
+                }
+            elif method == "prompts/get":
+                pname = params.get("name", "")
+                if pname != "headless_blender_skill":
+                    resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32602, "message": f"Unknown prompt: {pname}"}}
+                else:
+                    resp = {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "description": "Headless Blender 5.3 AI Viewport SKILL.md",
+                            "messages": [
+                                {
+                                    "role": "user",
+                                    "content": {"type": "text", "text": load_skill_markdown()},
+                                }
+                            ],
+                        },
+                    }
             elif method == "tools/call":
                 tool = params.get("name", "")
                 args = params.get("arguments") or {}
+                if tool == "get_blender_skill":
+                    resp = {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "result": {
+                            "content": [{"type": "text", "text": load_skill_markdown()}],
+                            "isError": False,
+                        },
+                    }
+                    self._send(200, "application/json", json.dumps(resp).encode("utf-8"))
+                    return
                 if tool == "execute_bpy_script":
                     res = runner.execute_bpy_script(args.get("script", ""), args.get("export_glb", True))
                 elif tool == "get_scene_info":

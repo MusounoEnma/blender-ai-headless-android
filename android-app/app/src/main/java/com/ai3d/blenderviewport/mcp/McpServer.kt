@@ -159,16 +159,92 @@ class McpServer(
             "initialize" -> {
                 val res = JSONObject().apply {
                     put("protocolVersion", "2024-11-05")
-                    put("capabilities", JSONObject().put("tools", JSONObject()))
+                    put(
+                        "capabilities",
+                        JSONObject()
+                            .put("tools", JSONObject())
+                            .put("resources", JSONObject())
+                            .put("prompts", JSONObject())
+                    )
                     put("serverInfo", JSONObject().put("name", "blender-android-headless").put("version", "0.1.0"))
+                    put(
+                        "instructions",
+                        "Headless Blender 5.3 AI Viewport MCP Server. Call `get_blender_skill` or read `blender://skill/SKILL.md` first for Blender 5.x bpy rules, Principled BSDF input names, and glTF viewport framing."
+                    )
                 }
                 rpcResult(id, res)
             }
             "notifications/initialized" -> rpcResult(id, JSONObject())
             "tools/list" -> rpcResult(id, JSONObject().put("tools", buildToolDefinitions()))
+            "resources/list" -> {
+                val arr = JSONArray().put(
+                    JSONObject()
+                        .put("uri", "blender://skill/SKILL.md")
+                        .put("name", "Headless Blender AI Skill Manual")
+                        .put("description", "Operations manual, MCP tools, and Blender 5.x headless scripting rules.")
+                        .put("mimeType", "text/markdown")
+                )
+                rpcResult(id, JSONObject().put("resources", arr))
+            }
+            "resources/read" -> {
+                val uri = params.optString("uri", "")
+                if (uri != "blender://skill/SKILL.md") {
+                    return rpcError(id, -32602, "Unknown resource URI: $uri")
+                }
+                val contentArr = JSONArray().put(
+                    JSONObject()
+                        .put("uri", uri)
+                        .put("mimeType", "text/markdown")
+                        .put("text", engine.readSkillMarkdown())
+                )
+                rpcResult(id, JSONObject().put("contents", contentArr))
+            }
+            "prompts/list" -> {
+                val arr = JSONArray().put(
+                    JSONObject()
+                        .put("name", "headless_blender_skill")
+                        .put("description", "Load full Headless Blender 5.3 AI Viewport SKILL.md instructions.")
+                        .put("arguments", JSONArray())
+                )
+                rpcResult(id, JSONObject().put("prompts", arr))
+            }
+            "prompts/get" -> {
+                val promptName = params.optString("name", "")
+                if (promptName != "headless_blender_skill") {
+                    return rpcError(id, -32602, "Unknown prompt: $promptName")
+                }
+                val msgs = JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put(
+                            "content",
+                            JSONObject()
+                                .put("type", "text")
+                                .put("text", engine.readSkillMarkdown())
+                        )
+                )
+                rpcResult(
+                    id,
+                    JSONObject()
+                        .put("description", "Headless Blender 5.3 AI Viewport SKILL.md")
+                        .put("messages", msgs)
+                )
+            }
             "tools/call" -> {
                 val name = params.optString("name", "")
                 val args = params.optJSONObject("arguments") ?: JSONObject()
+                if (name == "get_blender_skill") {
+                    val contentArr = JSONArray().put(
+                        JSONObject().put("type", "text").put("text", engine.readSkillMarkdown())
+                    )
+                    return rpcResult(
+                        id,
+                        JSONObject()
+                            .put("content", contentArr)
+                            .put("isError", false)
+                    )
+                }
+
                 var executedScript: String? = null
                 val exec = when (name) {
                     "execute_bpy_script" -> {
@@ -226,6 +302,11 @@ class McpServer(
     }
 
     private fun buildToolDefinitions(): JSONArray = JSONArray().apply {
+        put(toolSchema(
+            "get_blender_skill",
+            "Read SKILL.md manual for Headless Blender 5.3 operations, Blender 5.x API rules, Principled BSDF sockets, and viewport workflow.",
+            JSONObject().put("type", "object").put("properties", JSONObject())
+        ))
         put(toolSchema(
             "execute_bpy_script",
             "Execute Python (bpy) code inside headless Blender to build or modify the 3D scene and update the Android viewport.",

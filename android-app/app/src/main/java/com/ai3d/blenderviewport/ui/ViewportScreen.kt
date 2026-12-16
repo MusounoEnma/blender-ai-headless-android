@@ -950,16 +950,35 @@ private fun TunnelSettingsSheet(
             )
         }
 
-        TextButton(
-            onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("MCP Config", mcpConfigJson))
-            },
-            modifier = Modifier.padding(bottom = 24.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Copy MCP Client JSON")
+            TextButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("MCP Config", mcpConfigJson))
+                }
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy MCP JSON")
+            }
+            TextButton(
+                onClick = {
+                    val skillText = runCatching {
+                        context.assets.open("mcp/SKILL.md").bufferedReader().use { it.readText() }
+                    }.getOrDefault("")
+                    if (skillText.isNotEmpty()) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Blender SKILL.md", skillText))
+                    }
+                }
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Copy SKILL.md")
+            }
         }
     }
 }
