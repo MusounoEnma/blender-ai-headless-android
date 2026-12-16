@@ -244,25 +244,46 @@ class McpServer(
             "notifications/initialized" -> rpcResult(id, JSONObject())
             "tools/list" -> rpcResult(id, JSONObject().put("tools", buildToolDefinitions()))
             "resources/list" -> {
-                val arr = JSONArray().put(
-                    JSONObject()
-                        .put("uri", "blender://skill/SKILL.md")
-                        .put("name", "Headless Blender AI Skill Manual")
-                        .put("description", "Operations manual, MCP tools, and Blender 5.x headless scripting rules.")
-                        .put("mimeType", "text/markdown")
-                )
+                val arr = JSONArray()
+                    .put(
+                        JSONObject()
+                            .put("uri", "blender://skill/SKILL.md")
+                            .put("name", "Headless Blender AI Skill Manual")
+                            .put("description", "Operations manual, ai_helpers API, and Blender 5.3 headless scripting rules.")
+                            .put("mimeType", "text/markdown")
+                    )
+                    .put(
+                        JSONObject()
+                            .put("uri", "blender://skill/blender-5x-api")
+                            .put("name", "Blender 5.x API Migration Rules")
+                            .put("description", "Removed/deprecated 4.x/5.x bpy APIs distilled from EL4CTEO/blender-skills.")
+                            .put("mimeType", "text/markdown")
+                    )
+                    .put(
+                        JSONObject()
+                            .put("uri", "blender://skill/modeling-recipes")
+                            .put("name", "Sculpt & Procedural Modeling Recipes")
+                            .put("description", "Loop-cut, taper, lathe, curve sweep & mirror recipes from capybala-bpy-skill.")
+                            .put("mimeType", "text/markdown")
+                    )
+                    .put(
+                        JSONObject()
+                            .put("uri", "blender://skill/materials-pbr")
+                            .put("name", "PBR Material Presets & Lighting")
+                            .put("description", "Physical IOR/roughness constants and Three.js lighting calibration.")
+                            .put("mimeType", "text/markdown")
+                    )
                 rpcResult(id, JSONObject().put("resources", arr))
             }
             "resources/read" -> {
                 val uri = params.optString("uri", "")
-                if (uri != "blender://skill/SKILL.md") {
-                    return rpcError(id, -32602, "Unknown resource URI: $uri")
-                }
+                val doc = engine.readSkillTopic(uri)
+                    ?: return rpcError(id, -32602, "Unknown resource URI: $uri")
                 val contentArr = JSONArray().put(
                     JSONObject()
                         .put("uri", uri)
                         .put("mimeType", "text/markdown")
-                        .put("text", engine.readSkillMarkdown())
+                        .put("text", doc)
                 )
                 rpcResult(id, JSONObject().put("contents", contentArr))
             }
@@ -301,8 +322,11 @@ class McpServer(
                 val name = params.optString("name", "")
                 val args = params.optJSONObject("arguments") ?: JSONObject()
                 if (name == "get_blender_skill") {
+                    val topic = args.optString("topic", "main")
+                    val doc = engine.readSkillTopic(topic)
+                        ?: return rpcError(id, -32602, "Unknown skill topic: $topic")
                     val contentArr = JSONArray().put(
-                        JSONObject().put("type", "text").put("text", engine.readSkillMarkdown())
+                        JSONObject().put("type", "text").put("text", doc)
                     )
                     return rpcResult(
                         id,
@@ -428,8 +452,18 @@ class McpServer(
     private fun buildToolDefinitions(): JSONArray = JSONArray().apply {
         put(toolSchema(
             "get_blender_skill",
-            "Read SKILL.md manual for Headless Blender 5.3 operations, Blender 5.x API rules, Principled BSDF sockets, and viewport workflow.",
-            JSONObject().put("type", "object").put("properties", JSONObject())
+            "Read SKILL.md manual or specialist Blender 5.3 guides (`main`, `blender-5x-api`, `modeling-recipes`, `materials-pbr`).",
+            JSONObject()
+                .put("type", "object")
+                .put("properties", JSONObject()
+                    .put(
+                        "topic",
+                        JSONObject()
+                            .put("type", "string")
+                            .put("enum", JSONArray().put("main").put("blender-5x-api").put("modeling-recipes").put("materials-pbr"))
+                            .put("default", "main")
+                    )
+                )
         ))
         put(toolSchema(
             "capture_viewport_screenshot",

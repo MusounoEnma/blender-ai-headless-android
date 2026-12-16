@@ -104,6 +104,13 @@ def main() -> None:
             token,
         )
         assert "Headless Blender" in json.loads(raw_res)["result"]["contents"][0]["text"]
+        _, raw_recipes = http_req(
+            f"{base}/mcp",
+            "POST",
+            {"jsonrpc": "2.0", "id": 221, "method": "resources/read", "params": {"uri": "blender://skill/modeling-recipes"}},
+            token,
+        )
+        assert "lathe_profile" in json.loads(raw_recipes)["result"]["contents"][0]["text"]
         _, raw_prompt = http_req(
             f"{base}/mcp",
             "POST",
@@ -124,18 +131,23 @@ def main() -> None:
         assert reset_payload["success"] is True, reset_payload
         print("[4/6] reset_scene OK")
 
-        # Execute bpy script to generate a stylized 3D tower + material
+        # Execute bpy script using bundled ai_helpers (lathe + loop_cut + PBR 5.3 + qa_report)
         bpy_script = """
+import ai_helpers as AI
+AI.clear_scene()
+cup = AI.lathe_profile(
+    "AI_Goblet",
+    [(0.0, 0.0), (0.55, 0.0), (0.14, 0.25), (0.12, 0.75), (0.65, 1.35), (0.58, 1.35), (0.05, 0.80)],
+    segments=24,
+    mat=AI.mat_metal("AI_Gold", (0.95, 0.78, 0.25), roughness=0.22),
+)
+AI.loop_cut(cup, 'Z', 1.0)
 import bpy
-bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=1.2, depth=2.5, location=(0, 0, 1.25))
-tower = bpy.context.active_object
-tower.name = "AI_Neon_Tower"
-mat = bpy.data.materials.new("NeonMat")
-mat.use_nodes = True
-bsdf = mat.node_tree.nodes.get("Principled BSDF")
-bsdf.inputs["Base Color"].default_value = (0.1, 0.7, 1.0, 1.0)
-bsdf.inputs["Metallic"].default_value = 0.8
-tower.data.materials.append(mat)
+bpy.ops.mesh.primitive_cylinder_add(vertices=8, radius=1.2, depth=0.3, location=(0, 0, -0.15))
+ped = bpy.context.active_object
+ped.name = "AI_Neon_Tower"
+AI.assign_mat(ped, AI.mat_neon("NeonMat", (0.1, 0.7, 1.0), strength=2.0))
+AI.bevel_edges(ped, width=0.02, segments=2)
 """
         _, raw_exec = http_req(
             f"{base}/mcp",
@@ -150,9 +162,11 @@ tower.data.materials.append(mat)
         )
         exec_payload = json.loads(json.loads(raw_exec)["result"]["content"][0]["text"])
         assert exec_payload["success"] is True, exec_payload
+        assert exec_payload["scene_summary"].get("total_triangles", 0) > 0, exec_payload["scene_summary"]
+        assert exec_payload["scene_summary"].get("qa_warnings", []) == [], exec_payload["scene_summary"]
         names = [o["name"] for o in exec_payload["scene_summary"]["objects"]]
-        assert "AI_Neon_Tower" in names, names
-        print("[5/6] execute_bpy_script OK; objects:", names)
+        assert "AI_Neon_Tower" in names and "AI_Goblet" in names, names
+        print("[5/6] execute_bpy_script (with ai_helpers + QA) OK; tris:", exec_payload["scene_summary"]["total_triangles"], "objects:", names)
 
         # Verify /scene.glb is served
         status_glb, glb_bytes = http_req(f"{base}/scene.glb")

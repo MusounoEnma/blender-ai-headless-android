@@ -53,14 +53,23 @@ class HeadlessBlenderRunner:
         self.render_file = self.workspace_dir / "preview.png"
         self.summary_file = self.workspace_dir / "scene_summary.json"
         self._lock = threading.Lock()
+        self._stage_helpers()
+
+    def _stage_helpers(self) -> None:
+        helper_src = Path(__file__).resolve().parent / "ai_helpers.py"
+        if helper_src.exists():
+            shutil.copyfile(helper_src, self.workspace_dir / "ai_helpers.py")
 
     def _wrap_script(self, user_script: str, export_glb: bool, render_preview: bool) -> str:
         blend_p = str(self.blend_file).replace("\\", "\\\\")
         glb_p = str(self.glb_file).replace("\\", "\\\\")
         render_p = str(self.render_file).replace("\\", "\\\\")
         summary_p = str(self.summary_file).replace("\\", "\\\\")
+        ws_p = str(self.workspace_dir).replace("\\", "\\\\")
 
-        return f"""import bpy, json
+        return f"""import bpy, json, sys
+if "{ws_p}" not in sys.path:
+    sys.path.insert(0, "{ws_p}")
 
 # --- AI / User Script ---
 {user_script}
@@ -90,6 +99,13 @@ if {render_preview!r}:
     scene.render.resolution_y = 512
     bpy.ops.render.render(write_still=True)
 
+qa_info = {{}}
+try:
+    import ai_helpers as _ai_qa
+    qa_info = _ai_qa.qa_report()
+except Exception:
+    pass
+
 summary = {{
     "objects": [
         {{
@@ -101,6 +117,8 @@ summary = {{
         for o in bpy.context.scene.objects
     ],
     "object_count": len(bpy.context.scene.objects),
+    "total_triangles": qa_info.get("total_triangles", 0),
+    "qa_warnings": qa_info.get("warnings", []),
 }}
 with open("{summary_p}", "w", encoding="utf-8") as f:
     json.dump(summary, f)
@@ -174,24 +192,51 @@ bpy.context.scene.camera = cam
         return self._run(self._wrap_script(script, export_glb=True, render_preview=False))
 
 
-SKILL_PATH = Path(__file__).resolve().parent / "SKILL.md"
+SKILL_DIR = Path(__file__).resolve().parent
+ASSETS_SKILL_DIR = SKILL_DIR.parent / "android-app" / "app" / "src" / "main" / "assets" / "mcp"
 
 
-def load_skill_markdown() -> str:
-    if SKILL_PATH.exists():
-        return SKILL_PATH.read_text(encoding="utf-8")
-    return (
-        "# Headless Blender 5.3 AI Viewport — Skill Manual\n"
-        "Use `execute_bpy_script(script, export_glb=True)` with Principled BSDF materials "
-        "and zero GUI operators.\n"
-    )
+def load_skill_markdown(topic_or_uri: str = "main") -> str | None:
+    key = (topic_or_uri or "main").strip().lower()
+    mapping = {
+        "main": "SKILL.md",
+        "skill.md": "SKILL.md",
+        "blender://skill/skill.md": "SKILL.md",
+        "blender-5x-api": "blender-5x-api.md",
+        "5x-api": "blender-5x-api.md",
+        "blender://skill/blender-5x-api": "blender-5x-api.md",
+        "modeling-recipes": "modeling-recipes.md",
+        "modeling": "modeling-recipes.md",
+        "blender://skill/modeling-recipes": "modeling-recipes.md",
+        "materials-pbr": "materials-pbr.md",
+        "materials": "materials-pbr.md",
+        "pbr": "materials-pbr.md",
+        "blender://skill/materials-pbr": "materials-pbr.md",
+    }
+    fname = mapping.get(key)
+    if not fname:
+        return None
+    for base in (SKILL_DIR, ASSETS_SKILL_DIR):
+        p = base / fname
+        if p.exists():
+            return p.read_text(encoding="utf-8")
+    return None
 
 
 TOOL_DEFINITIONS = [
     {
         "name": "get_blender_skill",
-        "description": "Read SKILL.md manual for Headless Blender 5.3 operations, Blender 5.x API rules, Principled BSDF sockets, and viewport workflow.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "description": "Read SKILL.md manual or specialist Blender 5.3 guides (`main`, `blender-5x-api`, `modeling-recipes`, `materials-pbr`).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "enum": ["main", "blender-5x-api", "modeling-recipes", "materials-pbr"],
+                    "default": "main",
+                }
+            },
+        },
     },
     {
         "name": "execute_bpy_script",
@@ -319,28 +364,23 @@ def make_handler(runner: HeadlessBlenderRunner, bearer_token: str, viewport_html
                     "id": rpc_id,
                     "result": {
                         "resources": [
-                            {
-                                "uri": "blender://skill/SKILL.md",
-                                "name": "Headless Blender AI Skill Manual",
-                                "description": "Operations manual, MCP tools, and Blender 5.x headless scripting rules.",
-                                "mimeType": "text/markdown",
-                            }
+                            {"uri": "blender://skill/SKILL.md", "name": "Headless Blender AI Skill Manual", "mimeType": "text/markdown"},
+                            {"uri": "blender://skill/blender-5x-api", "name": "Blender 5.x API Migration Rules", "mimeType": "text/markdown"},
+                            {"uri": "blender://skill/modeling-recipes", "name": "Sculpt & Procedural Modeling Recipes", "mimeType": "text/markdown"},
+                            {"uri": "blender://skill/materials-pbr", "name": "PBR Material Presets & Lighting", "mimeType": "text/markdown"},
                         ]
                     },
                 }
             elif method == "resources/read":
                 uri = params.get("uri", "")
-                if uri != "blender://skill/SKILL.md":
+                doc = load_skill_markdown(uri)
+                if doc is None:
                     resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32602, "message": f"Unknown URI: {uri}"}}
                 else:
                     resp = {
                         "jsonrpc": "2.0",
                         "id": rpc_id,
-                        "result": {
-                            "contents": [
-                                {"uri": uri, "mimeType": "text/markdown", "text": load_skill_markdown()}
-                            ]
-                        },
+                        "result": {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": doc}]},
                     }
             elif method == "prompts/list":
                 resp = {
@@ -369,7 +409,7 @@ def make_handler(runner: HeadlessBlenderRunner, bearer_token: str, viewport_html
                             "messages": [
                                 {
                                     "role": "user",
-                                    "content": {"type": "text", "text": load_skill_markdown()},
+                                    "content": {"type": "text", "text": load_skill_markdown("main") or ""},
                                 }
                             ],
                         },
@@ -378,14 +418,16 @@ def make_handler(runner: HeadlessBlenderRunner, bearer_token: str, viewport_html
                 tool = params.get("name", "")
                 args = params.get("arguments") or {}
                 if tool == "get_blender_skill":
-                    resp = {
-                        "jsonrpc": "2.0",
-                        "id": rpc_id,
-                        "result": {
-                            "content": [{"type": "text", "text": load_skill_markdown()}],
-                            "isError": False,
-                        },
-                    }
+                    topic = args.get("topic", "main")
+                    doc = load_skill_markdown(topic)
+                    if doc is None:
+                        resp = {"jsonrpc": "2.0", "id": rpc_id, "error": {"code": -32602, "message": f"Unknown topic: {topic}"}}
+                    else:
+                        resp = {
+                            "jsonrpc": "2.0",
+                            "id": rpc_id,
+                            "result": {"content": [{"type": "text", "text": doc}], "isError": False},
+                        }
                     self._send(200, "application/json", json.dumps(resp).encode("utf-8"))
                     return
                 if tool == "execute_bpy_script":

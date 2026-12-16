@@ -79,7 +79,26 @@ class BlenderEngine(private val context: Context) {
         return loaded
     }
 
+    fun readSkillTopic(topicOrUri: String): String? {
+        val assetPath = when (topicOrUri.trim().lowercase()) {
+            "", "main", "skill.md", "blender://skill/skill.md" -> return readSkillMarkdown()
+            "blender-5x-api", "5x-api", "blender://skill/blender-5x-api" -> "mcp/blender-5x-api.md"
+            "modeling-recipes", "modeling", "blender://skill/modeling-recipes" -> "mcp/modeling-recipes.md"
+            "materials-pbr", "materials", "pbr", "blender://skill/materials-pbr" -> "mcp/materials-pbr.md"
+            else -> return null
+        }
+        return runCatching {
+            context.assets.open(assetPath).bufferedReader().use { it.readText() }
+        }.getOrNull()
+    }
+
     fun ensureRuntimeExtracted() {
+        runCatching {
+            val helperOut = File(workspaceDir, "ai_helpers.py")
+            context.assets.open("mcp/ai_helpers.py").use { inp ->
+                helperOut.outputStream().use { out -> inp.copyTo(out) }
+            }
+        }
         val versionMarker = File(runtimeDir, "5.3/python/lib/python3.13/encodings")
         val marker = File(runtimeDir, ".extracted_ok")
         if (!marker.exists() || !versionMarker.isDirectory) {
@@ -299,9 +318,12 @@ class BlenderEngine(private val context: Context) {
         val escapedGlb = glbFile.absolutePath.replace("\\", "\\\\")
         val escapedRender = renderFile.absolutePath.replace("\\", "\\\\")
         val escapedSummary = File(workspaceDir, "scene_summary.json").absolutePath.replace("\\", "\\\\")
+        val escapedWs = workspaceDir.absolutePath.replace("\\", "\\\\")
 
         val header = """
-            import bpy, json
+            import bpy, json, sys
+            if "$escapedWs" not in sys.path:
+                sys.path.insert(0, "$escapedWs")
 
             # --- AI / User Script ---
         """.trimIndent()
@@ -335,6 +357,13 @@ class BlenderEngine(private val context: Context) {
                 scene.render.resolution_y = 512
                 bpy.ops.render.render(write_still=True)
 
+            qa_info = {}
+            try:
+                import ai_helpers as _ai_qa
+                qa_info = _ai_qa.qa_report()
+            except Exception:
+                pass
+
             summary = {
                 "objects": [
                     {
@@ -345,7 +374,9 @@ class BlenderEngine(private val context: Context) {
                     }
                     for o in bpy.context.scene.objects
                 ],
-                "object_count": len(bpy.context.scene.objects)
+                "object_count": len(bpy.context.scene.objects),
+                "total_triangles": qa_info.get("total_triangles", 0),
+                "qa_warnings": qa_info.get("warnings", []),
             }
             with open("$escapedSummary", "w") as f:
                 json.dump(summary, f)

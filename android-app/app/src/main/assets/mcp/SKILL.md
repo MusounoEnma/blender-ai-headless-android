@@ -10,8 +10,8 @@ You are controlling a **Headless Blender 5.3 (`-b`)** 3D engine connected to a l
 - `GET /preview.png` -> latest rendered preview image (when Cycles/Workbench render is supported)
 
 ## 2. MCP Tools, Resources & Prompts
-1. `get_blender_skill` (or MCP resource `blender://skill/SKILL.md`)
-   - Call before your first 3D generation if unsure about headless constraints or Blender 5.x Python rules.
+1. `get_blender_skill(topic="main")` (or MCP resources `blender://skill/SKILL.md`, `blender://skill/blender-5x-api`, `blender://skill/modeling-recipes`, `blender://skill/materials-pbr`)
+   - Call before your first 3D generation if unsure about headless constraints, Blender 5.3 API differences, PBR presets, or sculpting recipes.
 2. `get_scene_info`
    - Inspect current objects (`name`, `type`, `location`, `dimensions`) without mutating geometry. Always inspect before incremental edits so existing objects aren't overwritten unexpectedly.
 3. `execute_bpy_script(script, export_glb=true)`
@@ -24,16 +24,15 @@ You are controlling a **Headless Blender 5.3 (`-b`)** 3D engine connected to a l
    - Renders a `768x512` `preview.png`.
    - **Android Headless Note:** On the on-device ARM64 binary compiled with `WITH_CYCLES=OFF` and `WITH_OPENGL_BACKEND=OFF`, prefer `execute_bpy_script(..., export_glb=True)` for real-time 3D viewport output; `render_preview` is primarily supported when connected to a Cycles/desktop `mcp-bridge`.
 
-## 3. Blender 5.x Headless Scripting Rules (Mandatory)
-- **Imports:** `import bpy, bmesh, math` and `from mathutils import Vector, Euler, Matrix`.
-- **No UI Operators:** NEVER call `bpy.ops.wm.window_*`, `bpy.context.area`, `bpy.ops.view3d.*`, or context overrides requiring a desktop window. Use `bpy.data`, `bmesh`, or `bpy.ops.mesh.primitive_*` on active/created objects.
-- **Blender 5.x API Compatibility:**
-  - Materials (`Principled BSDF`):
-    - Use `bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)`
-    - Use `bsdf.inputs["Metallic"].default_value` (`0.0..1.0`)
-    - Use `bsdf.inputs["Roughness"].default_value` (`0.0..1.0`)
-    - Use `bsdf.inputs["Emission Color"].default_value = (r, g, b, 1.0)` and `bsdf.inputs["Emission Strength"].default_value` (do NOT use legacy 3.x `"Emission"` or `"Specular"` socket names).
-  - Shading: use `for p in obj.data.polygons: p.use_smooth = True` or `bpy.ops.object.shade_smooth()` (do NOT set removed `mesh.use_auto_smooth`).
+## 3. Built-in `ai_helpers` Toolkit & Blender 5.3 Rules (Mandatory)
+- **Built-in Helper Library (`import ai_helpers as AI`):** Bundled directly in the writable workspace (`CWD` / `sys.path`, MIT attribution to `capybala-bpy-skill` & `EL4CTEO/blender-skills`). Prefer these over raw primitives:
+  - `AI.clear_scene()`, `AI.smooth_auto(obj, 35.0)`, `AI.qa_report()`
+  - `AI.loop_cut(obj, 'Y', pos)`, `AI.select_verts_by_bounds(...)`, `AI.move_verts(...)`, `AI.bevel_edges(...)`, `AI.taper_axis(...)`
+  - `AI.lathe_profile(name, [(r, z), ...], mat=...)`, `AI.sweep_curve(name, [((x,y,z), rad), ...], mat=...)`, `AI.add_bevel(obj)`, `AI.add_subsurf(obj)`, `AI.add_mirror(obj)`
+  - PBR 5.3 Materials (zero deprecated `use_nodes`): `AI.mat_metal`, `AI.mat_paint`, `AI.mat_plastic`, `AI.mat_glass`, `AI.mat_skin`, `AI.mat_wood`, `AI.mat_neon`, `AI.make_pbr`, `AI.assign_mat(obj, mat)`
+- **Imports:** `import bpy, bmesh, math` and `from mathutils import Vector, Euler, Matrix` + `import ai_helpers as AI`.
+- **No UI Operators:** NEVER call `bpy.ops.wm.window_*`, `bpy.context.area`, `bpy.ops.view3d.*`, or context overrides requiring a desktop window.
+- **Blender 5.3 API Rules:** Do NOT set removed `mesh.use_auto_smooth`, do NOT call deprecated `material.use_nodes = True` on new materials, use Boolean solver `'FLOAT'`/`'EXACT'`/`'MANIFOLD'` (not `'FAST'`), and use Principled BSDF names `"Base Color"`, `"Metallic"`, `"Roughness"`, `"Emission Color"`, `"Emission Strength"`.
 - **glTF / Mobile Viewport Framing & Lighting Calibration:**
   - Center primary assets near `(0, 0, z >= 0)` above the floor grid (`z = 0`), scaled cleanly (~`1–6` Blender units).
   - Keep polygon count mobile-friendly (`<= ~50k` triangles total) so glTF export + WebGL stays smooth.
