@@ -189,7 +189,15 @@ jobs:
           export ANDROID_HOME="$HOME/android-sdk"
           cd android-app
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          /opt/gradle/gradle-8.10.2/bin/gradle assembleDebug --no-daemon --console=plain -Dorg.gradle.jvmargs='-Xmx3g -XX:MaxMetaspaceSize=512m'
+          for attempt in 1 2 3; do
+            EXTRA=""
+            [ "$attempt" -gt 1 ] && EXTRA="--refresh-dependencies"
+            if /opt/gradle/gradle-8.10.2/bin/gradle assembleDebug $EXTRA --no-daemon --console=plain -Dorg.gradle.jvmargs='-Xmx3g -XX:MaxMetaspaceSize=512m'; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep 5
+          done
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
       - name: Upload APK artifact
