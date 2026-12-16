@@ -880,11 +880,58 @@ private fun TunnelSettingsSheet(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text("MCP Server & Cloudflare Tunnel", style = MaterialTheme.typography.titleMedium)
-        Text(
-            text = tunnelStatus.lastLog,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color(0xFF8B949E)
-        )
+
+        if (!tunnelStatus.publicUrl.isNullOrBlank()) {
+            Surface(
+                color = Color(0xFF132A1F),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Public Tunnel URL Aktif",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF3FB950)
+                        )
+                        Text(
+                            text = tunnelStatus.publicUrl,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("Public Tunnel URL", tunnelStatus.publicUrl))
+                        }
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Public URL", tint = Color(0xFF3FB950))
+                    }
+                }
+            }
+        }
+
+        Surface(
+            color = Color(0xFF0D1117),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = tunnelStatus.lastLog,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF8B949E),
+                modifier = Modifier.padding(10.dp),
+                maxLines = 8,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         OutlinedTextField(
             value = portStr,

@@ -47,8 +47,15 @@ jobs:
             ln -s "$ANDROID_HOME/ndk/$NDK_VER" "$ANDROID_HOME/ndk/30.0.14904198-beta1"
           fi
 
+      - name: Setup Go for Android cloudflared build
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache: false
+
       - name: Setup Gradle 8.10.2, cloudflared arm64 & Three.js vendor
         run: |
+          export ANDROID_HOME="$HOME/android-sdk"
           curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           sudo mkdir -p /opt/gradle && sudo unzip -qo /tmp/gradle.zip -d /opt/gradle && rm -f /tmp/gradle.zip
           bash blender-patch/fetch_cloudflared_android.sh
