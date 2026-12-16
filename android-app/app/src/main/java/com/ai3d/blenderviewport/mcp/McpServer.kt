@@ -5,6 +5,7 @@ import com.ai3d.blenderviewport.model.McpExecutionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -12,7 +13,7 @@ import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 
@@ -26,28 +27,76 @@ class McpServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var activePort: Int = -1
+
+    @Volatile
+    var isListening: Boolean = false
+        private set
+
+    @Volatile
+    var lastError: String? = null
+        private set
 
     @Volatile
     var bearerToken: String = "blender-ai-secret"
 
     fun start(scope: CoroutineScope, port: Int, token: String) {
-        stop()
         bearerToken = token
+        val alreadyRunning =
+            isListening &&
+                activePort == port &&
+                acceptJob?.isActive == true &&
+                serverSocket?.isClosed == false
+        if (alreadyRunning) {
+            return
+        }
+
+        stop()
+        activePort = port
         acceptJob = scope.launch(Dispatchers.IO) {
-            val ss = ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"))
-            serverSocket = ss
-            while (isActive && !ss.isClosed) {
+            var boundSocket: ServerSocket? = null
+            var lastBindErr: Exception? = null
+            for (attempt in 1..6) {
                 try {
-                    val client = ss.accept()
-                    launch(Dispatchers.IO) { handleClient(client) }
-                } catch (_: Exception) {
-                    if (ss.isClosed) break
+                    val ss = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("127.0.0.1", port), 32)
+                    }
+                    boundSocket = ss
+                    break
+                } catch (e: Exception) {
+                    lastBindErr = e
+                    delay(200L)
                 }
+            }
+
+            val ss = boundSocket
+            if (ss == null) {
+                isListening = false
+                lastError = "MCP bind 127.0.0.1:$port gagal: ${lastBindErr?.message ?: "unknown"}"
+                return@launch
+            }
+
+            serverSocket = ss
+            isListening = true
+            lastError = null
+            try {
+                while (isActive && !ss.isClosed) {
+                    try {
+                        val client = ss.accept()
+                        launch(Dispatchers.IO) { handleClient(client) }
+                    } catch (_: Exception) {
+                        if (ss.isClosed) break
+                    }
+                }
+            } finally {
+                isListening = false
             }
         }
     }
 
     fun stop() {
+        isListening = false
         acceptJob?.cancel()
         acceptJob = null
         try {
@@ -55,6 +104,7 @@ class McpServer(
         } catch (_: Exception) {
         }
         serverSocket = null
+        activePort = -1
     }
 
     private suspend fun handleClient(socket: Socket) {

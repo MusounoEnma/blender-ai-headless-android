@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.ai3d.blenderviewport.engine.BlenderEngine
 import com.ai3d.blenderviewport.model.McpExecutionEvent
@@ -31,6 +32,7 @@ class McpForegroundService : Service() {
 
     private val binder = LocalBinder()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var wakeLock: PowerManager.WakeLock? = null
 
     lateinit var engine: BlenderEngine
         private set
@@ -53,25 +55,50 @@ class McpForegroundService : Service() {
         startForeground(NOTIFICATION_ID, buildNotification("MCP Server ready on :8765"))
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
     fun startMcpAndOptionalTunnel(config: TunnelConfig, startTunnel: Boolean) {
         mcpServer.start(serviceScope, config.mcpPort, config.mcpBearerToken)
         if (startTunnel) {
+            acquireWakeLock()
             tunnelManager.start(serviceScope, config)
             updateNotification("MCP :${config.mcpPort} + Cloudflare Tunnel active")
         } else {
+            releaseWakeLock()
             tunnelManager.stop()
             updateNotification("MCP Server active on 127.0.0.1:${config.mcpPort}")
         }
     }
 
     fun stopTunnelOnly() {
+        releaseWakeLock()
         tunnelManager.stop()
         updateNotification("MCP Server active (Tunnel stopped)")
+    }
+
+    private fun acquireWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(PowerManager::class.java)
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BlenderAI::McpTunnelWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
     override fun onDestroy() {
+        releaseWakeLock()
         tunnelManager.stop()
         mcpServer.stop()
         serviceScope.cancel()
